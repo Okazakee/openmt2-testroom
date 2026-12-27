@@ -69,8 +69,9 @@ that variable once at native startup and freezes the value (on iff non-empty
 and not `"0"`); the same frozen value drives the non-interactive loading
 screen, the callback-failure exit code and the script bindings. In **normal**
 mode (unset, empty or `"0"`) the gated entry points do not exist: `app.Screenshot`
-and `wndMgr.RunKeyDown/RunKeyUp/RunMouseMove/RunMouseLeftButtonDown/Up` are
-absent from the module tables and a pack calling them gets an `AttributeError`.
+and `wndMgr.RunKeyDown/RunKeyUp/RunMouseMove/RunMouseLeftButtonDown/Up/RunFocusLost`
+(seven names) are absent from the module tables and a pack calling them gets an
+`AttributeError`.
 Legacy `grp.SaveScreenShot*` APIs are normal client APIs and are unchanged.
 
 Capture contract (`app.Screenshot(name)`): `name` is a **relative `.tga`
