@@ -13,6 +13,8 @@ Local experimental work (E06), kept outside the OpenMT2 code repositories.
 |---|---|
 | `pack/Index.dev`, `pack/testroom/manifest`, `pack/testroom/testroom.py` | the testroom pack: entry script with the scenarios (`OPENMT2_TESTROOM_SCENARIO`) |
 | `pack/testroom/tile.tga` | synthetic 64x64 checker texture |
+| `pack/testroom/model.gr2`, `pack/testroom/anim_quad.gr2` | synthetic GR2 assets: static quad, animated quad (2-bone skeleton, position track) |
+| `tools/make_synthetic_gr2.py`, `tools/make_animated_gr2.py` | their generators (`--check` verifies the committed asset) |
 | `e06_testroom.py` | the driver: `run` / `accept` / `selftest` |
 | `run_testroom.sh` | thin wrapper: `run_testroom.sh run [scenario…]` |
 
@@ -37,14 +39,19 @@ Environment knobs:
 | Variable | Effect |
 |---|---|
 | `E06_RUN_DIR`, `E06_GOLDEN_DIR`, `E06_BUILD`, `E06_STDLIB`, `E06_TIMEOUT` | driver overrides (per-backend run dirs/goldens, build path, stdlib, timeout) |
-| `OPENMT2_TESTROOM_MUTATE=1` | scenario skips one bar: visual regression control |
+| `OPENMT2_TESTROOM_MUTATE=1` | scenario skips one bar / the motion control / the input dispatch: visual and state regression control |
 | `OPENMT2_TESTROOM_BREAK=1` | scenario raises inside `OnRender`: callback diagnostics control |
 
 ## Scenarios
 
 `clear` (background only) · `ui_2d` (wndMgr panel + bars) · `ui_3d` (3D quad +
 wireframe box in the UI pass) · `camera` (same scene through `SetEyeCamera`) ·
-`texture` (64x64 checker through `grpImage`) · `text` (`grpText` line).
+`texture` (64x64 checker through `grpImage`) · `text` (`grpText` line) ·
+`model` (synthetic GR2 thing through `grpThing`) · `animation` (animated GR2
+drawn at local time 0.0 and 1.0 in one frame; the two copies are asserted via
+their disjoint lobes) · `input` (scripted key/mouse events dispatched through
+`wndMgr.Run*` into a probe window's Python handlers; the recorded handler
+state is asserted before the marker bar is drawn).
 
 Each scenario declares its expected frame content in `EXPECTATIONS` of the
 driver: colour-count bounds, exact pixels at known positions and regions that

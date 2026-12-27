@@ -28,7 +28,7 @@ TIMEOUT = float(os.environ.get("E06_TIMEOUT", "60"))
 TOLERANCE = 2            # per-channel difference that still counts as equal
 MIN_SIMILARITY = 99.5    # percent of pixels that must match the golden
 
-SCENARIOS = ["clear", "ui_2d", "ui_3d", "camera", "texture", "text", "model", "animation"]
+SCENARIOS = ["clear", "ui_2d", "ui_3d", "camera", "texture", "text", "model", "animation", "input"]
 # Per-scenario expectations checked on the captured frame.  A scenario has to
 # satisfy its own assertions before its output can become a golden: a blank
 # frame or a missing shape must fail, not merely differ from a picture.
@@ -74,6 +74,14 @@ EXPECTATIONS = {
                   "samples": [(370, 380, (16, 24, 79)), (735, 380, (16, 24, 80))],
                   "regions": {"early_lobe": (345, 340, 50, 60),
                               "late_lobe": (720, 355, 40, 50)}},
+    # Scripted input: a probe window receives RunKeyDown(0x4B) / RunKeyUp /
+    # RunMouseLeftButtonDown(300,240) / RunMouseLeftButtonUp through the real
+    # CWindowManager dispatch; its Python handlers record the state and the
+    # scenario raises (exit 3, SCRIPT-ERROR) on a mismatch.  When it passes,
+    # draw_input() paints the green marker bar the golden pins.
+    "input": {"min_colors": 2,
+              "samples": [(512, 384, (38, 204, 127))],
+              "regions": {"probe_bar": (312, 284, 400, 200)}},
 }
 
 

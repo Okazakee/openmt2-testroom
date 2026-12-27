@@ -193,6 +193,80 @@ def scenario_animation():
     return run_panel(draw_animation)
 
 
+# --- input scenario (M2): deterministic scripted input through the real
+# --- window-manager dispatch.  wndMgr.RunKeyDown/RunKeyUp and
+# --- RunMouseLeftButtonDown/Up are thin forwards to CWindowManager::Run*,
+# --- the same calls CPythonApplication makes from the platform input path.
+# --- The probe window's Python handlers record what arrived; the scenario
+# --- asserts the recorded state and only then draws the marker bar.
+class InputProbe(object):
+    def __init__(self):
+        self.hWnd = wndMgr.Register(self, "GAME")
+        wndMgr.SetName(self.hWnd, "InputProbe")
+        wndMgr.SetWindowPosition(self.hWnd, 0, 0)
+        wndMgr.SetWindowSize(self.hWnd, 1024, 768)
+        wndMgr.Show(self.hWnd)
+        self.key = 0
+        self.key_ups = 0
+        self.over_in = 0
+        self.clicks = 0
+        self.releases = 0
+
+    def OnKeyDown(self, key):
+        self.key = key
+        return True
+
+    def OnKeyUp(self, key):
+        self.key_ups += 1
+        return True
+
+    def OnMouseOverIn(self):
+        self.over_in += 1
+        return True
+
+    def OnMouseLeftButtonDown(self):
+        self.clicks += 1
+        return True
+
+    def OnMouseLeftButtonUp(self):
+        self.releases += 1
+        return True
+
+
+PROBE = None
+KEY_SAMPLE = 0x4B  # SDLK_K
+
+
+def draw_input():
+    # Fixed marker drawn only after the handler-state assertions passed.
+    grp.SetInterfaceRenderState()
+    grp.SetDiffuseColor(0.15, 0.80, 0.50, 1.0)
+    grp.RenderBar(312, 284, 400, 200)
+
+
+def scenario_input():
+    global PROBE
+    PROBE = InputProbe()
+    if not os.environ.get("OPENMT2_TESTROOM_MUTATE"):
+        # negative control (OPENMT2_TESTROOM_MUTATE): dispatch nothing
+        wndMgr.RunKeyDown(KEY_SAMPLE)
+        wndMgr.RunKeyUp(KEY_SAMPLE)
+        # the platform path moves the pointer every frame before a click, so
+        # the same order is used here: RunMouseMove picks the point window
+        wndMgr.RunMouseMove(300, 240)
+        wndMgr.RunMouseLeftButtonDown(300, 240)
+        wndMgr.RunMouseLeftButtonUp(300, 240)
+    print("testroom: input key=%#x key_ups=%d over_in=%d clicks=%d releases=%d" % (
+        PROBE.key, PROBE.key_ups, PROBE.over_in, PROBE.clicks, PROBE.releases))
+    if (PROBE.key != KEY_SAMPLE or PROBE.key_ups != 1 or PROBE.over_in != 1
+            or PROBE.clicks != 1 or PROBE.releases != 1):
+        raise RuntimeError("input scenario: handler state mismatch "
+                           "(key=%#x key_ups=%d over_in=%d clicks=%d releases=%d)" % (
+                               PROBE.key, PROBE.key_ups, PROBE.over_in,
+                               PROBE.clicks, PROBE.releases))
+    return run_panel(draw_input)
+
+
 SCENARIOS = {
     "clear": scenario_clear,
     "texture": scenario_texture,
@@ -202,6 +276,7 @@ SCENARIOS = {
     "ui_3d": scenario_ui_3d,
     "model": scenario_model,
     "animation": scenario_animation,
+    "input": scenario_input,
 }
 
 
