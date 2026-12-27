@@ -5,8 +5,8 @@
 #   1. e06_testroom.py selftest   negative controls (BREAK, MUTATE)
 #   2. e06_testroom.py run [...]  scenario suite + golden comparison
 #      (default: 9 E06 + 4 E07 3C scenarios = 13 per backend, 39 runs total)
-# and optionally archives the evidence (result.json, frames, goldens, logs,
-# contact sheet, environment fingerprint) into --artifacts DIR.
+# and optionally archives the evidence (result.json, frames, state traces,
+# goldens, logs, contact sheet, environment fingerprint) into --artifacts DIR.
 #
 # Exit codes: 0 all green | 1 a test failed | 2 preflight/configuration error.
 # Headless (no display session): use ci/e06_ci_headless.sh <gl|vk|gles>,
@@ -162,7 +162,9 @@ archive() {
   echo "== archiving into $ARTIFACT_DIR"
   [ -f "$RUN_DIR/result.json" ] && cp -f "$RUN_DIR/result.json" "$ARTIFACT_DIR/"
   local d f s
-  for d in frames logs; do
+  # state/ holds the D6 traces ($RUN_DIR/state/<scenario>.json): the trace is
+  # the deterministic contract of the 3C suite and travels with the bundle
+  for d in frames logs state; do
     if [ -d "$RUN_DIR/$d" ]; then
       mkdir -p "$ARTIFACT_DIR/$d"
       cp -f "$RUN_DIR/$d"/* "$ARTIFACT_DIR/$d/" 2>/dev/null || true
