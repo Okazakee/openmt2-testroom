@@ -76,7 +76,7 @@ The scripts assume the usual `openmt2` workspace layout rooted at
 ```
 $ROOT/src/{client,neoeter-gl,neoeter-vk,neoeter-gles,neoeter-python}
 $ROOT/projects/e06-testroom        # this repository
-$ROOT/test-results/e06-golden      # the nine PNGs from goldens/
+$ROOT/test-results/e06-golden      # the 13 PNGs from goldens/ (nine E06 + four E07 3C)
 $ROOT/builds/{client-dotnet-scripting,client-vk,client-gles,devkit-dist/runtime}
 ```
 
@@ -85,7 +85,7 @@ ROOT="$HOME/openmt2"
 mkdir -p "$ROOT"/{src,projects,test-results/e06-golden,builds/devkit-dist/runtime}
 git clone https://github.com/Okazakee/openmt2-testroom.git "$ROOT/projects/e06-testroom"
 cp "$ROOT"/projects/e06-testroom/goldens/*.png "$ROOT/test-results/e06-golden/"
-(cd "$ROOT/test-results/e06-golden" && sha256sum -c "$ROOT/projects/e06-testroom/goldens/SHA256SUMS")  # 9/9 OK
+(cd "$ROOT/test-results/e06-golden" && sha256sum -c "$ROOT/projects/e06-testroom/goldens/SHA256SUMS")  # 13/13 OK
 ```
 
 ## 3. Sources at the tested revisions
