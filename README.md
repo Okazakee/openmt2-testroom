@@ -66,9 +66,13 @@ must not stay background. Exact pixel samples accept at most
 `SAMPLE_TOLERANCE = 1` per channel (an LSB of blend rounding between the GL
 reference and VK/GLES glyph edges is accepted; a blank/absent draw is far
 outside it). The golden-similarity tolerance (`TOLERANCE = 2`, min similarity
-99.5%), colour-count bounds and region checks are not relaxed. `accept` refuses
-to write a golden while those assertions fail — a golden is never taken from an
-unvalidated frame.
+99.5%), colour-count bounds and region checks are not relaxed. `accept` writes
+a golden only after every gate passed — process exit 0, no timeout, no script
+errors, no script callback failures, the pixel assertions and a captured
+frame; otherwise it refuses (`golden: "refused: ..."`) and leaves the existing
+golden bytes untouched. `selftest` exercises that refusal three ways (valid
+PNG + callback failure, failed assertions, timeout; golden hash compared
+before/after) on a scratch golden directory under the run dir.
 
 ## Rules
 

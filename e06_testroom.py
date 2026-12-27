@@ -196,6 +196,7 @@ def run_scenario(name, accept=False):
     res = {"scenario": name, "exit_code": proc.returncode, "timed_out": timed_out,
            "seconds": round(time.time() - started, 2), "screenshot": None,
            "script_errors": script_errors, "callback_failures": callback_failures}
+    png = None
     if shot.exists():
         png = RUN_DIR / "frames" / (name + ".png")
         Image.open(shot).convert("RGB").save(png)
@@ -205,14 +206,35 @@ def run_scenario(name, accept=False):
         problems, samples = check_expectations(name, png)
         res["assertions"] = {"ok": not problems, "problems": problems,
                              "sample_tolerance": SAMPLE_TOLERANCE, "samples": samples}
-        golden = GOLDEN_DIR / (name + ".png")
-        if accept and problems:
-            res["golden"] = "refused: assertions failed"
-        elif accept:
+
+    # Hard gates: a golden may only be written when every one of them passed
+    # (process exit, timeout, script errors, callback failures, assertions).
+    # Accept refusal is decided BEFORE any write.
+    refusal = []
+    if res["screenshot"] is None:
+        refusal.append("no screenshot captured")
+    if timed_out:
+        refusal.append("timed out")
+    if res["exit_code"] != 0:
+        refusal.append("client exit code %s" % res["exit_code"])
+    if script_errors:
+        refusal.append("%d script error line(s)" % len(script_errors))
+    if callback_failures:
+        refusal.append("%d script callback failure line(s)" % len(callback_failures))
+    if res["screenshot"] is not None and not res.get("assertions", {}).get("ok", False):
+        refusal.append("assertions failed: %s" % "; ".join(res["assertions"].get("problems", [])))
+
+    if accept:
+        if refusal:
+            res["golden"] = "refused: " + "; ".join(refusal)
+        else:
+            golden = GOLDEN_DIR / (name + ".png")
             GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
             Image.open(png).save(golden)
             res["golden"] = "written"
-        elif golden.exists():
+    elif png is not None:
+        golden = GOLDEN_DIR / (name + ".png")
+        if golden.exists():
             sim, extra = similarity(golden, png)
             res["similarity"] = round(sim, 3)
             res["matches_golden"] = sim >= MIN_SIMILARITY
@@ -224,6 +246,72 @@ def run_scenario(name, accept=False):
                  and res["assertions"]["ok"] and not callback_failures and not script_errors
                  and res.get("matches_golden", res.get("golden") == "written"))
     return res
+
+
+def selftest_accept_refusals():
+    """accept must not touch a golden unless every gate passed (E07 P5).
+
+    Uses a scratch golden directory under RUN_DIR with a copy of the real
+    golden, hashes it before/after and checks that a refused accept leaves the
+    bytes untouched:
+      1. valid PNG + script callback failure (BREAK)
+      2. valid PNG + failed pixel assertion (MUTATE)
+      3. timed-out run (no PNG)
+    """
+    import hashlib
+    import shutil
+    global GOLDEN_DIR, TIMEOUT
+    checks = []
+    saved_golden = GOLDEN_DIR
+    saved_timeout = TIMEOUT
+    tmpdir = RUN_DIR / "selftest-accept-goldens"
+    if tmpdir.is_dir():
+        shutil.rmtree(tmpdir)
+    tmpdir.mkdir(parents=True, exist_ok=True)
+    golden_file = tmpdir / "ui_2d.png"
+    src = saved_golden / "ui_2d.png"
+    if src.is_file():
+        shutil.copyfile(src, golden_file)
+    else:
+        golden_file.write_bytes(b"selftest-placeholder-golden")
+
+    def digest():
+        return hashlib.sha256(golden_file.read_bytes()).hexdigest() if golden_file.exists() else None
+
+    before = digest()
+    GOLDEN_DIR = tmpdir
+    try:
+        os.environ["OPENMT2_TESTROOM_BREAK"] = "1"
+        try:
+            r = run_scenario("ui_2d", accept=True)
+        finally:
+            del os.environ["OPENMT2_TESTROOM_BREAK"]
+        checks.append(("accept refuses valid PNG + callback failure",
+                       str(r.get("golden", "")).startswith("refused")
+                       and r.get("screenshot") is not None and digest() == before))
+
+        os.environ["OPENMT2_TESTROOM_MUTATE"] = "1"
+        try:
+            r = run_scenario("ui_2d", accept=True)
+        finally:
+            del os.environ["OPENMT2_TESTROOM_MUTATE"]
+        checks.append(("accept refuses failed assertions",
+                       str(r.get("golden", "")).startswith("refused")
+                       and r.get("screenshot") is not None and digest() == before))
+
+        TIMEOUT = 0.05
+        try:
+            r = run_scenario("ui_2d", accept=True)
+        finally:
+            TIMEOUT = saved_timeout
+        checks.append(("accept refuses a timed-out run",
+                       r.get("timed_out") is True
+                       and str(r.get("golden", "")).startswith("refused")
+                       and digest() == before))
+    finally:
+        GOLDEN_DIR = saved_golden
+        TIMEOUT = saved_timeout
+    return checks
 
 
 def selftest():
@@ -245,6 +333,7 @@ def selftest():
     checks.append(("deliberate visual regression fails the golden", r["ok"] is False
                    and r.get("matches_golden") is False
                    and r.get("similarity", 100.0) < MIN_SIMILARITY))
+    checks.extend(selftest_accept_refusals())
     for label, passed in checks:
         print("selftest %-44s %s" % (label, "PASS" if passed else "FAIL"))
     return 0 if all(p for _, p in checks) else 1
