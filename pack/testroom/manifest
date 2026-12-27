@@ -1,4 +1,7 @@
-# E06 serverless testroom pack manifest
+# E06 serverless testroom pack manifest.
+# E07 3C scene: same entry script (testroom.py). OPENMT2_E07_MODE=interactive
+# or replay selects the E07 3C scene; with it unset the E06 scenario named by
+# OPENMT2_TESTROOM_SCENARIO runs unchanged.
 version = 1
 name = testroom
 host = python
