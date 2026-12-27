@@ -28,7 +28,7 @@ TIMEOUT = float(os.environ.get("E06_TIMEOUT", "60"))
 TOLERANCE = 2            # per-channel difference that still counts as equal
 MIN_SIMILARITY = 99.5    # percent of pixels that must match the golden
 
-SCENARIOS = ["clear", "ui_2d", "ui_3d", "camera", "texture", "text"]
+SCENARIOS = ["clear", "ui_2d", "ui_3d", "camera", "texture", "text", "model"]
 # Per-scenario expectations checked on the captured frame.  A scenario has to
 # satisfy its own assertions before its output can become a golden: a blank
 # frame or a missing shape must fail, not merely differ from a picture.
@@ -55,6 +55,16 @@ EXPECTATIONS = {
     "text": {"min_colors": 2,
              "samples": [(224 + 7, 505, (224, 203, 72))],
              "regions": {"glyphs": (200, 505, 109, 16)}},
+    # GR2 model: synthetic rigid quad (model.gr2) textured with tile.tga,
+    # same camera as ui_3d plus grp.SetOmniLight (the client's scene lights).
+    # 8x8 checker cells stay flat under the per-vertex lighting, so the sampled
+    # pixels are exact: red cells (99,20,20) top row / (75,15,15) centre row,
+    # navy cells (20,30,99) / (15,23,75).  The quad covers about 86k pixels and
+    # the lighting gradient spreads it over thousands of colours.
+    "model": {"min_colors": 1000,
+              "samples": [(382, 278, (99, 20, 20)), (419, 278, (20, 30, 99)),
+                          (451, 401, (75, 15, 15)), (492, 401, (15, 23, 75))],
+              "regions": {"quad": (380, 270, 260, 180)}},
 }
 
 

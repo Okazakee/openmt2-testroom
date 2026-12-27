@@ -7,6 +7,7 @@ import app
 import grp
 import grpImage
 import grpText
+import grpThing
 import wndMgr
 
 SCENARIO = os.environ.get("OPENMT2_TESTROOM_SCENARIO", "clear")
@@ -123,6 +124,35 @@ def scenario_ui_3d():
     return run_panel(lambda: draw_3d(-500.0, 700.0))
 
 
+MODEL = None
+
+
+def draw_model():
+    if MODEL is None:
+        return
+    if os.environ.get("OPENMT2_TESTROOM_MUTATE"):
+        # negative control: a frame without the model must fail the assertions
+        return
+    # Same camera as ui_3d, plus the scene lights the real client installs at
+    # startup: SetGameRenderState turns lighting on, and a PNT mesh is shaded
+    # by the two lights SetOmniLight enables (with none the lit colour is 0).
+    grp.SetGameRenderState()
+    grp.SetPerspective(45.0, float(1024) / 768.0, 100.0, 5000.0)
+    grp.SetEyeCamera(0.0, -500.0, 700.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+    grp.SetOmniLight()
+    grpThing.Update(MODEL)      # Update() then Deform(): Render() needs m_bUpdated
+    grpThing.Render(MODEL)
+
+
+def scenario_model():
+    global MODEL
+    MODEL = grpThing.Generate("model.gr2")
+    print("testroom: thing %r" % (MODEL,))
+    if MODEL is None:
+        return 0
+    return run_panel(draw_model)
+
+
 SCENARIOS = {
     "clear": scenario_clear,
     "texture": scenario_texture,
@@ -130,6 +160,7 @@ SCENARIOS = {
     "ui_2d": scenario_ui_2d,
     "camera": scenario_camera,
     "ui_3d": scenario_ui_3d,
+    "model": scenario_model,
 }
 
 
