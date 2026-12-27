@@ -767,8 +767,11 @@ C3_CHECKPOINTS = {
                                       "expected": [0.0, 0.0], "tolerance": 1e-9}),
         ("contact_face_held", "range", {"ticks": [120, 123], "path": ("collision", "contacts"),
                                         "expected": ["pillar_a.-y"]}),
-        ("no_penetration_behind_face", "max", {"path": ("actor", "y"), "expected": 66.0,
-                                               "tolerance": 1e-6}),
+        # the actor stays on the -y face while it is pressed against it; the
+        # tail of the sequence walks around the pillar (x < -454) and legally
+        # reaches y > 66 there, so this is the contact window, not a global max
+        ("no_penetration_behind_face", "range", {"ticks": [119, 123], "path": ("actor", "y"),
+                                                 "expected": 66.0, "tolerance": 1e-6}),
         ("run_applied_sum", "sum", {"ticks": [114, 123], "path": ("motion", "applied"),
                                     "index": 1, "expected": 46.0, "tolerance": 1e-3}),
         ("escape_face", "value", {"tick": 133, "path": ("actor",),
@@ -779,8 +782,62 @@ C3_CHECKPOINTS = {
                                      "expected": 58.0, "tolerance": 1e-3}),
         ("final_stopped", "value", {"tick": 144, "path": ("actor", "speed"),
                                     "expected": 0.0, "tolerance": 1e-9}),
-        ("edge_count_W", "edges", {"key": 17, "down": 3, "up": 3}),
-        ("edge_count_shift", "edges", {"key": 42, "down": 1, "up": 1}),
+        # the tail presses W (17) once more (tick 179, released 195) and holds
+        # Shift (42) for the run to the arena corner (195 -> 322)
+        ("edge_count_W", "edges", {"key": 17, "down": 4, "up": 4}),
+        ("edge_count_shift", "edges", {"key": 42, "down": 2, "up": 2}),
+        # --- E07-R2-06: two anchors that do not come from the controller's
+        # code path.  Both are paper arithmetic from ARENA_LIMIT (-900,-700,
+        # 900,700), ACTOR_HALF (34), MOVE_SUBSTEP (4), the fixed 1/30 s tick
+        # and the documented speeds (walk 120, run 260 u/s), never from the
+        # trace or from either implementation:
+        #
+        # (a) edge slide.  Walk A from x=-340 for 33 ticks at 120/30 = 4 u/tick
+        #     -> x = -340 - 132 = -472 (tick 177); walk W 4 ticks -> y = 58 + 16
+        #     = 74 (tick 182, the footprint now overlaps pillar_a in y: 74+34 >
+        #     100); diagonal W+D -> 120/30/sqrt(2) = 2.828427 per axis.  The
+        #     pillar_a -x face is at x = -420 - 34 = -454.  From -472 the
+        #     diagonal crosses it on the 7th tick (k > 18/2.828427 = 6.364):
+        #     tick 189 clamps x to -454 (applied_x = -454 + 455.029437 =
+        #     1.029437) and tick 190 is a full slide: applied = (0, 2.828427),
+        #     y = 74 + 8*2.828427 = 96.627417.  y keeps its full diagonal step
+        #     for 12 ticks in total: tick 194 y = 74 + 12*2.828427 = 107.941125.
+        ("edge_slide_diag_step", "value", {"tick": 190, "path": ("motion", "applied", 1),
+                                           "expected": 2.828427, "tolerance": 1e-3}),
+        ("edge_slide_clamp_x", "value", {"tick": 190, "path": ("actor", "x"),
+                                         "expected": -454.0, "tolerance": 1e-6}),
+        ("edge_slide_clamp_y", "value", {"tick": 190, "path": ("actor", "y"),
+                                         "expected": 96.627417, "tolerance": 1e-3}),
+        ("edge_slide_zero_x_step", "value", {"tick": 190, "path": ("motion", "applied", 0),
+                                             "expected": 0.0, "tolerance": 1e-9}),
+        ("edge_slide_contact_face", "list", {"tick": 190, "path": ("collision", "contacts"),
+                                             "expected": ["pillar_a.-x"]}),
+        ("edge_slide_contact_window", "range", {"ticks": [189, 194],
+                                                "path": ("collision", "contacts"),
+                                                "expected": ["pillar_a.-x"]}),
+        ("edge_slide_y_full", "value", {"tick": 194, "path": ("actor", "y"),
+                                        "expected": 107.941125, "tolerance": 1e-3}),
+        # (b) arena corner clamp.  Run S+A from (-454, 107.941125): 260/30/
+        #     sqrt(2) = 6.128259 per axis.  The arena limits are x = -900 + 34
+        #     = -866 and y = -700 + 34 = -666.  y covers 107.941125 + 666 =
+        #     773.941125 units, which needs 773.941125/6.128259 = 126.29 run
+        #     ticks from tick 195 -> tick 321 (x clamps earlier, at tick 262).
+        #     On tick 321 the run step (8.666667 = ceil(8.669/4) = 3 substeps
+        #     of 2.042753 per axis) crosses the limit in the first substep:
+        #     the remaining -1.780520 (-664.219480 -> -666) is all that applies,
+        #     so applied = (0, -1.780520) with both faces reported.  The corner
+        #     is then held to tick 325 with no keys held.
+        ("arena_corner_position", "value", {"tick": 321, "path": ("actor",),
+                                            "expected": {"x": -866.0, "y": -666.0},
+                                            "tolerance": 1e-6}),
+        ("arena_corner_contacts", "list", {"tick": 321, "path": ("collision", "contacts"),
+                                           "expected": ["arena.-x", "arena.-y"]}),
+        ("arena_corner_applied_y", "value", {"tick": 321, "path": ("motion", "applied", 1),
+                                             "expected": -1.78052, "tolerance": 1e-3}),
+        ("arena_corner_applied_x", "value", {"tick": 321, "path": ("motion", "applied", 0),
+                                             "expected": 0.0, "tolerance": 1e-9}),
+        ("arena_corner_hold", "range", {"ticks": [322, 325], "path": ("actor", "y"),
+                                        "expected": -666.0, "tolerance": 1e-6}),
     ],
     "c3_camera": [
         ("hover_no_orbit", "range", {"ticks": [1, 2], "path": ("camera", "observed", "rotation"),

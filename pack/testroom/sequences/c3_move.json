@@ -1,7 +1,7 @@
 {
  "schema": "e07-3c-replay-1",
  "sequence": "c3_move",
- "doc": "E07 c3_move: walk W 10 ticks, release, strafe D, reverse S, walk A to the pillar lane, run into pillar_a (-y face), hold contact, idle, escape with S, walk W again. Camera untouched (rotation 0).",
+ "doc": "E07 c3_move: walk W 10 ticks, release, strafe D, reverse S, walk A to the pillar lane, run into pillar_a (-y face), hold contact, idle, escape with S, walk W again, then (E07-R2-06) walk A west of pillar_a, walk W, diagonal W+D into pillar_a's -x face (x clamped, y full: edge slide), run S+A to the arena corner (-866,-666) and hold the corner clamp. Camera untouched (rotation 0).",
  "dt": 0.03333333333333333,
  "captures": [
   {
@@ -674,6 +674,788 @@
   },
   {
    "tick": 144,
+   "commands": []
+  },
+  {
+   "tick": 145,
+   "commands": [
+    [
+     "key_down",
+     30
+    ]
+   ]
+  },
+  {
+   "tick": 146,
+   "commands": []
+  },
+  {
+   "tick": 147,
+   "commands": []
+  },
+  {
+   "tick": 148,
+   "commands": []
+  },
+  {
+   "tick": 149,
+   "commands": []
+  },
+  {
+   "tick": 150,
+   "commands": []
+  },
+  {
+   "tick": 151,
+   "commands": []
+  },
+  {
+   "tick": 152,
+   "commands": []
+  },
+  {
+   "tick": 153,
+   "commands": []
+  },
+  {
+   "tick": 154,
+   "commands": []
+  },
+  {
+   "tick": 155,
+   "commands": []
+  },
+  {
+   "tick": 156,
+   "commands": []
+  },
+  {
+   "tick": 157,
+   "commands": []
+  },
+  {
+   "tick": 158,
+   "commands": []
+  },
+  {
+   "tick": 159,
+   "commands": []
+  },
+  {
+   "tick": 160,
+   "commands": []
+  },
+  {
+   "tick": 161,
+   "commands": []
+  },
+  {
+   "tick": 162,
+   "commands": []
+  },
+  {
+   "tick": 163,
+   "commands": []
+  },
+  {
+   "tick": 164,
+   "commands": []
+  },
+  {
+   "tick": 165,
+   "commands": []
+  },
+  {
+   "tick": 166,
+   "commands": []
+  },
+  {
+   "tick": 167,
+   "commands": []
+  },
+  {
+   "tick": 168,
+   "commands": []
+  },
+  {
+   "tick": 169,
+   "commands": []
+  },
+  {
+   "tick": 170,
+   "commands": []
+  },
+  {
+   "tick": 171,
+   "commands": []
+  },
+  {
+   "tick": 172,
+   "commands": []
+  },
+  {
+   "tick": 173,
+   "commands": []
+  },
+  {
+   "tick": 174,
+   "commands": []
+  },
+  {
+   "tick": 175,
+   "commands": []
+  },
+  {
+   "tick": 176,
+   "commands": []
+  },
+  {
+   "tick": 177,
+   "commands": []
+  },
+  {
+   "tick": 178,
+   "commands": [
+    [
+     "key_up",
+     30
+    ]
+   ]
+  },
+  {
+   "tick": 179,
+   "commands": [
+    [
+     "key_down",
+     17
+    ]
+   ]
+  },
+  {
+   "tick": 180,
+   "commands": []
+  },
+  {
+   "tick": 181,
+   "commands": []
+  },
+  {
+   "tick": 182,
+   "commands": []
+  },
+  {
+   "tick": 183,
+   "commands": [
+    [
+     "key_down",
+     32
+    ]
+   ]
+  },
+  {
+   "tick": 184,
+   "commands": []
+  },
+  {
+   "tick": 185,
+   "commands": []
+  },
+  {
+   "tick": 186,
+   "commands": []
+  },
+  {
+   "tick": 187,
+   "commands": []
+  },
+  {
+   "tick": 188,
+   "commands": []
+  },
+  {
+   "tick": 189,
+   "commands": []
+  },
+  {
+   "tick": 190,
+   "commands": []
+  },
+  {
+   "tick": 191,
+   "commands": []
+  },
+  {
+   "tick": 192,
+   "commands": []
+  },
+  {
+   "tick": 193,
+   "commands": []
+  },
+  {
+   "tick": 194,
+   "commands": []
+  },
+  {
+   "tick": 195,
+   "commands": [
+    [
+     "key_up",
+     17
+    ],
+    [
+     "key_up",
+     32
+    ],
+    [
+     "key_down",
+     42
+    ],
+    [
+     "key_down",
+     30
+    ],
+    [
+     "key_down",
+     31
+    ]
+   ]
+  },
+  {
+   "tick": 196,
+   "commands": []
+  },
+  {
+   "tick": 197,
+   "commands": []
+  },
+  {
+   "tick": 198,
+   "commands": []
+  },
+  {
+   "tick": 199,
+   "commands": []
+  },
+  {
+   "tick": 200,
+   "commands": []
+  },
+  {
+   "tick": 201,
+   "commands": []
+  },
+  {
+   "tick": 202,
+   "commands": []
+  },
+  {
+   "tick": 203,
+   "commands": []
+  },
+  {
+   "tick": 204,
+   "commands": []
+  },
+  {
+   "tick": 205,
+   "commands": []
+  },
+  {
+   "tick": 206,
+   "commands": []
+  },
+  {
+   "tick": 207,
+   "commands": []
+  },
+  {
+   "tick": 208,
+   "commands": []
+  },
+  {
+   "tick": 209,
+   "commands": []
+  },
+  {
+   "tick": 210,
+   "commands": []
+  },
+  {
+   "tick": 211,
+   "commands": []
+  },
+  {
+   "tick": 212,
+   "commands": []
+  },
+  {
+   "tick": 213,
+   "commands": []
+  },
+  {
+   "tick": 214,
+   "commands": []
+  },
+  {
+   "tick": 215,
+   "commands": []
+  },
+  {
+   "tick": 216,
+   "commands": []
+  },
+  {
+   "tick": 217,
+   "commands": []
+  },
+  {
+   "tick": 218,
+   "commands": []
+  },
+  {
+   "tick": 219,
+   "commands": []
+  },
+  {
+   "tick": 220,
+   "commands": []
+  },
+  {
+   "tick": 221,
+   "commands": []
+  },
+  {
+   "tick": 222,
+   "commands": []
+  },
+  {
+   "tick": 223,
+   "commands": []
+  },
+  {
+   "tick": 224,
+   "commands": []
+  },
+  {
+   "tick": 225,
+   "commands": []
+  },
+  {
+   "tick": 226,
+   "commands": []
+  },
+  {
+   "tick": 227,
+   "commands": []
+  },
+  {
+   "tick": 228,
+   "commands": []
+  },
+  {
+   "tick": 229,
+   "commands": []
+  },
+  {
+   "tick": 230,
+   "commands": []
+  },
+  {
+   "tick": 231,
+   "commands": []
+  },
+  {
+   "tick": 232,
+   "commands": []
+  },
+  {
+   "tick": 233,
+   "commands": []
+  },
+  {
+   "tick": 234,
+   "commands": []
+  },
+  {
+   "tick": 235,
+   "commands": []
+  },
+  {
+   "tick": 236,
+   "commands": []
+  },
+  {
+   "tick": 237,
+   "commands": []
+  },
+  {
+   "tick": 238,
+   "commands": []
+  },
+  {
+   "tick": 239,
+   "commands": []
+  },
+  {
+   "tick": 240,
+   "commands": []
+  },
+  {
+   "tick": 241,
+   "commands": []
+  },
+  {
+   "tick": 242,
+   "commands": []
+  },
+  {
+   "tick": 243,
+   "commands": []
+  },
+  {
+   "tick": 244,
+   "commands": []
+  },
+  {
+   "tick": 245,
+   "commands": []
+  },
+  {
+   "tick": 246,
+   "commands": []
+  },
+  {
+   "tick": 247,
+   "commands": []
+  },
+  {
+   "tick": 248,
+   "commands": []
+  },
+  {
+   "tick": 249,
+   "commands": []
+  },
+  {
+   "tick": 250,
+   "commands": []
+  },
+  {
+   "tick": 251,
+   "commands": []
+  },
+  {
+   "tick": 252,
+   "commands": []
+  },
+  {
+   "tick": 253,
+   "commands": []
+  },
+  {
+   "tick": 254,
+   "commands": []
+  },
+  {
+   "tick": 255,
+   "commands": []
+  },
+  {
+   "tick": 256,
+   "commands": []
+  },
+  {
+   "tick": 257,
+   "commands": []
+  },
+  {
+   "tick": 258,
+   "commands": []
+  },
+  {
+   "tick": 259,
+   "commands": []
+  },
+  {
+   "tick": 260,
+   "commands": []
+  },
+  {
+   "tick": 261,
+   "commands": []
+  },
+  {
+   "tick": 262,
+   "commands": []
+  },
+  {
+   "tick": 263,
+   "commands": []
+  },
+  {
+   "tick": 264,
+   "commands": []
+  },
+  {
+   "tick": 265,
+   "commands": []
+  },
+  {
+   "tick": 266,
+   "commands": []
+  },
+  {
+   "tick": 267,
+   "commands": []
+  },
+  {
+   "tick": 268,
+   "commands": []
+  },
+  {
+   "tick": 269,
+   "commands": []
+  },
+  {
+   "tick": 270,
+   "commands": []
+  },
+  {
+   "tick": 271,
+   "commands": []
+  },
+  {
+   "tick": 272,
+   "commands": []
+  },
+  {
+   "tick": 273,
+   "commands": []
+  },
+  {
+   "tick": 274,
+   "commands": []
+  },
+  {
+   "tick": 275,
+   "commands": []
+  },
+  {
+   "tick": 276,
+   "commands": []
+  },
+  {
+   "tick": 277,
+   "commands": []
+  },
+  {
+   "tick": 278,
+   "commands": []
+  },
+  {
+   "tick": 279,
+   "commands": []
+  },
+  {
+   "tick": 280,
+   "commands": []
+  },
+  {
+   "tick": 281,
+   "commands": []
+  },
+  {
+   "tick": 282,
+   "commands": []
+  },
+  {
+   "tick": 283,
+   "commands": []
+  },
+  {
+   "tick": 284,
+   "commands": []
+  },
+  {
+   "tick": 285,
+   "commands": []
+  },
+  {
+   "tick": 286,
+   "commands": []
+  },
+  {
+   "tick": 287,
+   "commands": []
+  },
+  {
+   "tick": 288,
+   "commands": []
+  },
+  {
+   "tick": 289,
+   "commands": []
+  },
+  {
+   "tick": 290,
+   "commands": []
+  },
+  {
+   "tick": 291,
+   "commands": []
+  },
+  {
+   "tick": 292,
+   "commands": []
+  },
+  {
+   "tick": 293,
+   "commands": []
+  },
+  {
+   "tick": 294,
+   "commands": []
+  },
+  {
+   "tick": 295,
+   "commands": []
+  },
+  {
+   "tick": 296,
+   "commands": []
+  },
+  {
+   "tick": 297,
+   "commands": []
+  },
+  {
+   "tick": 298,
+   "commands": []
+  },
+  {
+   "tick": 299,
+   "commands": []
+  },
+  {
+   "tick": 300,
+   "commands": []
+  },
+  {
+   "tick": 301,
+   "commands": []
+  },
+  {
+   "tick": 302,
+   "commands": []
+  },
+  {
+   "tick": 303,
+   "commands": []
+  },
+  {
+   "tick": 304,
+   "commands": []
+  },
+  {
+   "tick": 305,
+   "commands": []
+  },
+  {
+   "tick": 306,
+   "commands": []
+  },
+  {
+   "tick": 307,
+   "commands": []
+  },
+  {
+   "tick": 308,
+   "commands": []
+  },
+  {
+   "tick": 309,
+   "commands": []
+  },
+  {
+   "tick": 310,
+   "commands": []
+  },
+  {
+   "tick": 311,
+   "commands": []
+  },
+  {
+   "tick": 312,
+   "commands": []
+  },
+  {
+   "tick": 313,
+   "commands": []
+  },
+  {
+   "tick": 314,
+   "commands": []
+  },
+  {
+   "tick": 315,
+   "commands": []
+  },
+  {
+   "tick": 316,
+   "commands": []
+  },
+  {
+   "tick": 317,
+   "commands": []
+  },
+  {
+   "tick": 318,
+   "commands": []
+  },
+  {
+   "tick": 319,
+   "commands": []
+  },
+  {
+   "tick": 320,
+   "commands": []
+  },
+  {
+   "tick": 321,
+   "commands": []
+  },
+  {
+   "tick": 322,
+   "commands": [
+    [
+     "key_up",
+     42
+    ],
+    [
+     "key_up",
+     30
+    ],
+    [
+     "key_up",
+     31
+    ]
+   ]
+  },
+  {
+   "tick": 323,
+   "commands": []
+  },
+  {
+   "tick": 324,
+   "commands": []
+  },
+  {
+   "tick": 325,
+   "commands": []
+  },
+  {
+   "tick": 326,
    "commands": []
   }
  ]
