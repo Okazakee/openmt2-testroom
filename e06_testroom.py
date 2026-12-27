@@ -662,11 +662,15 @@ class C3Model(object):
         self.contacts = contacts
         self.applied_speed = math.hypot(ax, ay) / dt if dt > 0.0 else 0.0
         self.anim_time += dt
+        wrapped = False
         if self.anim_time >= 600.0:
             self.anim_time -= 600.0
-            self.motion_key = None
+            wrapped = True
         want_key = 1 if self.moving else 0
-        if want_key != self.motion_key:
+        # a clip switch at a non-increasing local time blends the incoming clip
+        # with the rest pose (D1): the wrap tick keeps the clip that is playing
+        # and the switch is re-armed on the next, strictly increasing tick
+        if not wrapped and want_key != self.motion_key:
             self.motion_key = want_key
         requested_time = self.anim_time
         if self.held.get(self.DIK_E):

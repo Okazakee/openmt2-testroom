@@ -457,6 +457,38 @@ def e07_wrap_angle(angle):
     return angle
 
 
+def e07_advance_clip_time(anim_time, dt):
+    """Advance the local clip clock one tick, wrapping at E07_ANIM_WRAP.
+
+    Returns (anim_time, wrapped): the clock is kept in [0, E07_ANIM_WRAP) and
+    the flag says that this tick's local time is smaller than the previous
+    tick's, so no clip switch may be made on it (E07-R2-07).
+    """
+    anim_time += dt
+    wrapped = False
+    if anim_time >= E07_ANIM_WRAP:
+        anim_time -= E07_ANIM_WRAP
+        wrapped = True
+    return anim_time, wrapped
+
+
+def e07_clip_switch(wrapped, want_key, motion_key):
+    """Key to bind on this tick, or None to keep the clip that is playing.
+
+    D1: a clip switch happens only at a strictly increasing local time (a
+    switch at a non-increasing local time blends the incoming clip with the
+    rest pose).  On the tick where the clock wraps the clip that is playing is
+    kept and the decision is re-armed on the next tick, whose local time is
+    strictly greater again.  Only that post-wrap tick can differ from
+    clip_follows_motion, and no automated replay reaches 600 s.
+    """
+    if wrapped:
+        return None
+    if want_key != motion_key:
+        return want_key
+    return None
+
+
 def e07_note(contacts, entry):
     if entry not in contacts:
         contacts.append(entry)
@@ -1081,18 +1113,18 @@ class E07Window(object):
         self.contacts = contacts
         self.applied_speed = math.hypot(applied_x, applied_y) / dt if dt > 0.0 else 0.0
         # animation: fixed tick, clip switch only at a strictly increasing
-        # local time, zero blend, wrap with a clip re-arm
-        self.anim_time += dt
-        if self.anim_time >= E07_ANIM_WRAP:
-            self.anim_time -= E07_ANIM_WRAP
-            self.motion_key = None
+        # local time, zero blend.  The 600 s clock wrap keeps the clip that is
+        # playing for that tick and re-arms the switch on the next one, whose
+        # local time is strictly greater again (E07-R2-07).
+        self.anim_time, wrapped = e07_advance_clip_time(self.anim_time, dt)
         want_key = ACTOR_MOVE_KEY if self.moving else ACTOR_IDLE_KEY
-        if want_key != self.motion_key:
+        switch_to = e07_clip_switch(wrapped, want_key, self.motion_key)
+        if switch_to is not None:
             # negative control OPENMT2_E07_MUTATE=pose: never bind a motion so
             # the rendered pose stays at rest while the state stays valid
             if E07_MUTATE != "pose":
-                grpThing.SetMotion(self.thing, want_key, 0.0, 0, 1.0)
-            self.motion_key = want_key
+                grpThing.SetMotion(self.thing, switch_to, 0.0, 0, 1.0)
+            self.motion_key = switch_to
         grpThing.SetLocalTime(self.thing, self.anim_time)
         grpThing.SetPosition(self.thing, self.x, self.y, 0.0)
         grpThing.SetRotation(self.thing, self.yaw)
