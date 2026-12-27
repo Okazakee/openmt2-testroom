@@ -11,8 +11,11 @@ against the stored golden.
 
 Results: <run_dir>/result.json  --  frames: <run_dir>/frames/<name>.png
 """
+import hashlib
 import json
+import math
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -394,6 +397,1520 @@ def run_scenario(name, accept=False):
     return res
 
 
+# ===========================================================================
+# E07 Stage B: the four automated 3C scenarios (c3_move, c3_camera, c3_anim,
+# c3_interactive).
+#
+# Each scenario runs the real client in replay mode against a committed
+# sequence (pack/testroom/sequences/<name>.json) and is validated on three
+# independent fronts:
+#   1. the deterministic trace the scene wrote to $RUN_DIR/state/<name>.json
+#      (schema, sequence identity/hash, no wall clock or host path),
+#   2. an independent kinematic model written from the documented rules (this
+#      file, never the scene) replayed over the same sequence,
+#   3. the rendered frames: named image checks and the one canonical golden.
+# The scene asserts its own invariants too and records them as named
+# assertions in the trace; the driver requires every one of them to pass.
+#
+# No c3 scenario is in the default E06 scenario list: CI selection of c3_* is
+# a separate stage.
+# ===========================================================================
+C3_SCENARIOS = ["c3_move", "c3_camera", "c3_anim", "c3_interactive"]
+C3_SEQUENCE_SCHEMA = "e07-3c-replay-1"
+C3_TRACE_SCHEMA = "e07-3c-trace-1"
+C3_SEQUENCE_DIR = "sequences"
+C3_STATE_DIR = "state"
+C3_DT = 1.0 / 30.0
+C3_ENGINE_TIME_OFFSET = 1.0 / 60.0
+C3_SCENE_ASSERTIONS = [
+    "framebuffer_dims", "camera_lag_target", "camera_readback",
+    "actor_transform_getter", "dispatch_observed_edges", "local_time_progression",
+    "local_time_offset", "zero_motion_when_idle", "clip_follows_motion",
+    "no_penetration", "contacts_match_clamping", "camera_limits", "replay_counts",
+    "capture_schedule",
+]
+C3_FORBIDDEN_KEYS = frozenset((
+    "timestamp", "wall_clock", "wallclock", "fps", "hostname", "host", "machine",
+    "abs_path", "run_dir", "cwd", "date", "unix_time", "started_at", "elapsed",
+    "duration_s", "now",
+))
+C3_TICK_KEYS = ("index", "dispatched", "dropped", "observed", "pointer", "held",
+                "drag", "actor", "transform", "motion", "collision", "clip",
+                "camera", "captures")
+
+
+class C3Model(object):
+    """Independent state machine of the replay scene (documented rules only).
+
+    Constants and update order come from the design (D1/D5) and the Stage A2
+    scene documentation: fixed 1/30 s tick, WASD relative to the camera yaw,
+    Shift run 260 u/s else walk 120 u/s, yaw 0 faces -Y and turns at 540 deg/s
+    to the movement direction (shortest angle), box footprint half extent 34
+    with at most 4-unit substeps and axis-separated edge slide against the
+    arena (-900,-700,900,700) and the two solid boxes, camera distance 900 /
+    pitch 24 / rotation 0 / look height 95, Q/E +-90 deg/s, R/F +-60 deg/s,
+    +/- zoom 1.4/s, drag 0.35 deg/px x and 0.25 deg/px y, clamps distance
+    [300,1500] and pitch [-10,70], and the camera target lagging the actor by
+    one frame.
+    """
+
+    DT = 1.0 / 30.0
+    WALK_SPEED = 120.0
+    RUN_SPEED = 260.0
+    TURN_RATE = 540.0
+    MOVE_SUBSTEP = 4.0
+    ACTOR_HALF = 34.0
+    ARENA_LIMIT = (-900.0, -700.0, 900.0, 700.0)
+    SOLIDS = (("pillar_a", -420.0, 100.0, -260.0, 260.0),
+              ("block_b", 240.0, -260.0, 420.0, -100.0))
+    CAM_DISTANCE = 900.0
+    CAM_DISTANCE_MIN = 300.0
+    CAM_DISTANCE_MAX = 1500.0
+    CAM_PITCH = 24.0
+    CAM_PITCH_MIN = -10.0
+    CAM_PITCH_MAX = 70.0
+    CAM_ROTATION = 0.0
+    CAM_LOOK_HEIGHT = 95.0
+    CAM_ZOOM_RATE = 1.4
+    CAM_ROT_RATE = 90.0
+    CAM_PITCH_RATE = 60.0
+    DRAG_ROT_PER_PX = 0.35
+    DRAG_PITCH_PER_PX = 0.25
+    DIK_Q, DIK_W, DIK_E, DIK_R = 0x10, 0x11, 0x12, 0x13
+    DIK_A, DIK_S, DIK_D, DIK_F = 0x1E, 0x1F, 0x20, 0x21
+    DIK_LSHIFT, DIK_RSHIFT = 0x2A, 0x36
+    DIK_MINUS, DIK_EQUALS, DIK_SUBTRACT, DIK_ADD = 0x0C, 0x0D, 0x4A, 0x4E
+
+    def __init__(self):
+        self.held = {}
+        self.drag = False
+        self.drag_x = 0
+        self.drag_y = 0
+        self.pointer = (0, 0)
+        self.pointer_known = False
+        self.x = 0.0
+        self.y = 0.0
+        self.yaw = 0.0
+        self.anim_time = 0.0
+        self.motion_key = None
+        self.moving = False
+        self.applied_speed = 0.0
+        self.contacts = []
+        self.cam_distance = self.CAM_DISTANCE
+        self.cam_pitch = self.CAM_PITCH
+        self.cam_rotation = self.CAM_ROTATION
+        self.center_applied = (0.0, 0.0)
+
+    @staticmethod
+    def angle_delta(delta):
+        while delta > 180.0:
+            delta -= 360.0
+        while delta <= -180.0:
+            delta += 360.0
+        return delta
+
+    @staticmethod
+    def wrap_angle(angle):
+        while angle > 360.0:
+            angle -= 360.0
+        while angle <= -360.0:
+            angle += 360.0
+        return angle
+
+    @staticmethod
+    def camera_eye(tgt, distance, pitch, rotation):
+        tp = math.radians(pitch)
+        tr = math.radians(rotation)
+        horiz = distance * math.cos(tp)
+        return (tgt[0] - horiz * math.sin(tr),
+                tgt[1] - horiz * math.cos(tr),
+                tgt[2] + distance * math.sin(tp))
+
+    @classmethod
+    def move_actor(cls, x, y, dx, dy):
+        x0, y0, x1, y1 = cls.ARENA_LIMIT
+        h = cls.ACTOR_HALF
+        dist = math.hypot(dx, dy)
+        steps = 1
+        if dist > cls.MOVE_SUBSTEP:
+            steps = int(math.ceil(dist / cls.MOVE_SUBSTEP))
+        sx = dx / steps
+        sy = dy / steps
+        applied_x = 0.0
+        applied_y = 0.0
+        contacts = []
+
+        def note(entry):
+            if entry not in contacts:
+                contacts.append(entry)
+
+        for _step in range(steps):
+            if sx != 0.0:
+                nx = x + sx
+                for pid, bx0, by0, bx1, by1 in cls.SOLIDS:
+                    if y + h > by0 and y - h < by1 and nx + h > bx0 and nx - h < bx1:
+                        if sx > 0.0:
+                            nx = min(nx, bx0 - h)
+                            note(pid + ".-x")
+                        else:
+                            nx = max(nx, bx1 + h)
+                            note(pid + ".+x")
+                clamped = nx
+                if clamped < x0 + h:
+                    clamped = x0 + h
+                    note("arena.-x")
+                elif clamped > x1 - h:
+                    clamped = x1 - h
+                    note("arena.+x")
+                applied_x += clamped - x
+                x = clamped
+            if sy != 0.0:
+                ny = y + sy
+                for pid, bx0, by0, bx1, by1 in cls.SOLIDS:
+                    if x + h > bx0 and x - h < bx1 and ny + h > by0 and ny - h < by1:
+                        if sy > 0.0:
+                            ny = min(ny, by0 - h)
+                            note(pid + ".-y")
+                        else:
+                            ny = max(ny, by1 + h)
+                            note(pid + ".+y")
+                clamped = ny
+                if clamped < y0 + h:
+                    clamped = y0 + h
+                    note("arena.-y")
+                elif clamped > y1 - h:
+                    clamped = y1 - h
+                    note("arena.+y")
+                applied_y += clamped - y
+                y = clamped
+        return x, y, applied_x, applied_y, contacts
+
+    def dispatch(self, commands):
+        edges = []
+        for command in commands:
+            name = command[0]
+            if name == "key_down":
+                self.held[int(command[1])] = True
+                edges.append(["key_down", int(command[1])])
+            elif name == "key_up":
+                self.held.pop(int(command[1]), None)
+                edges.append(["key_up", int(command[1])])
+            elif name == "mouse_move":
+                self.pointer = (int(command[1]), int(command[2]))
+                self.pointer_known = True
+            elif name == "mouse_left_down":
+                self.pointer = (int(command[1]), int(command[2]))
+                self.pointer_known = True
+                self.drag = True
+                self.drag_x, self.drag_y = self.pointer
+                edges.append(["mouse_left_down", 0])
+            elif name == "mouse_left_up":
+                self.pointer = (int(command[1]), int(command[2]))
+                self.pointer_known = True
+                self.drag = False
+                edges.append(["mouse_left_up", 0])
+            elif name == "focus_lost":
+                self.held.clear()
+                self.drag = False
+                edges.append(["focus_lost", 0])
+            else:
+                raise ValueError("unknown replay command %r" % (name,))
+        return edges
+
+    def step(self, edges):
+        dt = self.DT
+        rot = math.radians(self.cam_rotation)
+        fx, fy = math.sin(rot), math.cos(rot)
+        rx, ry = math.cos(rot), -math.sin(rot)
+        ix = iy = 0.0
+        if self.held.get(self.DIK_W):
+            ix += fx
+            iy += fy
+        if self.held.get(self.DIK_S):
+            ix -= fx
+            iy -= fy
+        if self.held.get(self.DIK_D):
+            ix += rx
+            iy += ry
+        if self.held.get(self.DIK_A):
+            ix -= rx
+            iy -= ry
+        norm = math.hypot(ix, iy)
+        if norm > 0.0:
+            ix /= norm
+            iy /= norm
+        running = bool(self.held.get(self.DIK_LSHIFT) or self.held.get(self.DIK_RSHIFT))
+        speed = self.RUN_SPEED if running else self.WALK_SPEED
+        self.moving = (ix != 0.0 or iy != 0.0)
+        dx = dy = 0.0
+        if self.moving:
+            dx = ix * speed * dt
+            dy = iy * speed * dt
+            want_yaw = math.degrees(math.atan2(ix, -iy))
+            delta = self.angle_delta(want_yaw - self.yaw)
+            step = self.TURN_RATE * dt
+            if delta > step:
+                delta = step
+            elif delta < -step:
+                delta = -step
+            self.yaw = self.wrap_angle(self.yaw + delta)
+        attempted = (dx, dy)
+        nx, ny, ax, ay, contacts = self.move_actor(self.x, self.y, dx, dy)
+        self.x, self.y = nx, ny
+        self.contacts = contacts
+        self.applied_speed = math.hypot(ax, ay) / dt if dt > 0.0 else 0.0
+        self.anim_time += dt
+        if self.anim_time >= 600.0:
+            self.anim_time -= 600.0
+            self.motion_key = None
+        want_key = 1 if self.moving else 0
+        if want_key != self.motion_key:
+            self.motion_key = want_key
+        requested_time = self.anim_time
+        if self.held.get(self.DIK_E):
+            self.cam_rotation += self.CAM_ROT_RATE * dt
+        if self.held.get(self.DIK_Q):
+            self.cam_rotation -= self.CAM_ROT_RATE * dt
+        if self.held.get(self.DIK_R):
+            self.cam_pitch += self.CAM_PITCH_RATE * dt
+        if self.held.get(self.DIK_F):
+            self.cam_pitch -= self.CAM_PITCH_RATE * dt
+        if self.held.get(self.DIK_EQUALS) or self.held.get(self.DIK_ADD):
+            self.cam_distance /= (1.0 + self.CAM_ZOOM_RATE * dt)
+        if self.held.get(self.DIK_MINUS) or self.held.get(self.DIK_SUBTRACT):
+            self.cam_distance *= (1.0 + self.CAM_ZOOM_RATE * dt)
+        mx, my = self.pointer
+        if self.drag:
+            ddx = mx - self.drag_x
+            ddy = my - self.drag_y
+            self.drag_x, self.drag_y = mx, my
+            if ddx != 0 or ddy != 0:
+                self.cam_rotation += ddx * self.DRAG_ROT_PER_PX
+                self.cam_pitch += ddy * self.DRAG_PITCH_PER_PX
+        self.cam_pitch = min(max(self.cam_pitch, self.CAM_PITCH_MIN), self.CAM_PITCH_MAX)
+        self.cam_distance = min(max(self.cam_distance, self.CAM_DISTANCE_MIN),
+                                self.CAM_DISTANCE_MAX)
+        self.cam_rotation = self.wrap_angle(self.cam_rotation)
+        target = (self.center_applied[0], self.center_applied[1], self.CAM_LOOK_HEIGHT)
+        distance, pitch, rotation = self.cam_distance, self.cam_pitch, self.cam_rotation
+        self.center_applied = (self.x, self.y)
+        eye = self.camera_eye(target, distance, pitch, rotation)
+        return {
+            "observed": edges,
+            "held": sorted(self.held.keys()),
+            "drag": self.drag,
+            "pointer": [mx, my],
+            "pointer_known": self.pointer_known,
+            "attempted": attempted,
+            "applied": (ax, ay),
+            "contacts": contacts,
+            "x": self.x, "y": self.y, "yaw": self.yaw,
+            "speed": self.applied_speed,
+            "clip": self.motion_key if self.motion_key is not None else -1,
+            "requested_time": requested_time,
+            "observed_time": requested_time + C3_ENGINE_TIME_OFFSET,
+            "target": [target[0], target[1]],
+            "tangent": {"distance": distance, "pitch": pitch, "rotation": rotation},
+            "eye": [eye[0], eye[1], eye[2]],
+        }
+
+    def replay(self, sequence):
+        rows = []
+        for entry in sequence["ticks"]:
+            edges = self.dispatch(entry.get("commands", []))
+            row = self.step(edges)
+            row["index"] = entry["tick"]
+            rows.append(row)
+        row = self.step([])
+        row["index"] = len(sequence["ticks"])
+        rows.append(row)
+        return rows
+
+
+C3_CHECKPOINTS = {
+    "c3_move": [
+        # name, kind, spec  (values hand-derived from the frozen initial pose)
+        ("initial_pose", "value", {"tick": 0, "path": ("actor",), "expected":
+                                   {"x": 0.0, "y": 0.0, "yaw": 0.0, "speed": 0.0}, "tolerance": 1e-6}),
+        ("walk_distance_10_ticks", "value", {"tick": 10, "path": ("actor", "y"),
+                                             "expected": 40.0, "tolerance": 1e-3}),
+        ("walk_yaw_shortest_turn", "value", {"tick": 10, "path": ("actor", "yaw"),
+                                             "expected": 180.0, "tolerance": 0.05, "angle": True}),
+        ("walk_speed", "value", {"tick": 10, "path": ("actor", "speed"),
+                                 "expected": 120.0, "tolerance": 1e-3}),
+        ("release_zero_motion", "range", {"ticks": [11, 13], "path": ("motion", "applied"),
+                                          "expected": [0.0, 0.0], "tolerance": 1e-9}),
+        ("release_holds_position", "range", {"ticks": [11, 13], "path": ("actor", "y"),
+                                             "expected": 40.0, "tolerance": 1e-3}),
+        ("strafe_distance", "value", {"tick": 18, "path": ("actor",),
+                                      "expected": {"x": 20.0, "y": 40.0, "yaw": 90.0},
+                                      "tolerance": 1e-2, "angle": True}),
+        ("reverse_distance", "value", {"tick": 23, "path": ("actor",),
+                                       "expected": {"x": 20.0, "y": 20.0, "yaw": 0.0},
+                                       "tolerance": 1e-2, "angle": True}),
+        ("walk_west_distance", "value", {"tick": 113, "path": ("actor",),
+                                         "expected": {"x": -340.0, "y": 20.0, "yaw": -90.0},
+                                         "tolerance": 1e-2, "angle": True}),
+        ("run_distance_per_tick", "value", {"tick": 118, "path": ("actor", "y"),
+                                            "expected": 63.333333, "tolerance": 1e-3}),
+        ("run_speed", "value", {"tick": 118, "path": ("actor", "speed"),
+                                "expected": 260.0, "tolerance": 1e-3}),
+        ("contact_attempted_vs_applied", "value", {"tick": 119, "path": ("motion",),
+                                                   "expected": {"attempted": [0.0, 8.666667],
+                                                                "applied": [0.0, 2.666667]},
+                                                   "tolerance": 1e-3}),
+        ("contact_id_and_face", "list", {"tick": 119, "path": ("collision", "contacts"),
+                                         "expected": ["pillar_a.-y"]}),
+        ("contact_clamped", "range", {"ticks": [120, 123], "path": ("motion", "applied"),
+                                      "expected": [0.0, 0.0], "tolerance": 1e-9}),
+        ("contact_face_held", "range", {"ticks": [120, 123], "path": ("collision", "contacts"),
+                                        "expected": ["pillar_a.-y"]}),
+        ("no_penetration_behind_face", "max", {"path": ("actor", "y"), "expected": 66.0,
+                                               "tolerance": 1e-6}),
+        ("run_applied_sum", "sum", {"ticks": [114, 123], "path": ("motion", "applied"),
+                                    "index": 1, "expected": 46.0, "tolerance": 1e-3}),
+        ("escape_face", "value", {"tick": 133, "path": ("actor",),
+                                  "expected": {"x": -340.0, "y": 38.0}, "tolerance": 1e-3}),
+        ("escape_contacts_clear", "list", {"tick": 133, "path": ("collision", "contacts"),
+                                           "expected": []}),
+        ("final_position", "value", {"tick": 144, "path": ("actor", "y"),
+                                     "expected": 58.0, "tolerance": 1e-3}),
+        ("final_stopped", "value", {"tick": 144, "path": ("actor", "speed"),
+                                    "expected": 0.0, "tolerance": 1e-9}),
+        ("edge_count_W", "edges", {"key": 17, "down": 3, "up": 3}),
+        ("edge_count_shift", "edges", {"key": 42, "down": 1, "up": 1}),
+    ],
+    "c3_camera": [
+        ("hover_no_orbit", "range", {"ticks": [1, 2], "path": ("camera", "observed", "rotation"),
+                                     "expected": 0.0, "tolerance": 1e-6}),
+        ("hover_pitch_unchanged", "range", {"ticks": [1, 2], "path": ("camera", "observed", "pitch"),
+                                            "expected": 24.0, "tolerance": 0.01}),
+        ("drag_orbit_signed", "value", {"tick": 4, "path": ("camera", "observed", "rotation"),
+                                        "expected": -52.5, "tolerance": 0.01, "angle": True}),
+        ("drag_pitch_signed", "value", {"tick": 6, "path": ("camera", "observed", "pitch"),
+                                        "expected": 49.0, "tolerance": 0.01}),
+        ("release_then_hover_no_orbit", "value", {"tick": 8, "path": ("camera", "observed"),
+                                                  "expected": {"rotation": -52.5, "pitch": 49.0},
+                                                  "tolerance": 0.01, "angle": True}),
+        ("release_drag_cleared", "value", {"tick": 8, "path": ("drag",),
+                                           "expected": 0, "tolerance": 0}),
+        ("move_both_axes", "value", {"tick": 18, "path": ("actor",),
+                                     "expected": {"x": -5.221048, "y": 39.657842},
+                                     "tolerance": 1e-3}),
+        ("follow_target_one_frame_lag", "value", {"tick": 19, "path": ("camera", "observed", "target"),
+                                                  "expected": [-5.221048, 39.657842, 95.0],
+                                                  "tolerance": 1e-3}),
+        ("rotate_key_signed", "value", {"tick": 27, "path": ("camera", "observed", "rotation"),
+                                        "expected": -67.5, "tolerance": 0.01, "angle": True}),
+        ("pitch_limit_hit", "range", {"ticks": [40, 43], "path": ("camera", "observed", "pitch"),
+                                      "expected": 70.0, "tolerance": 0.01}),
+        ("zoom_out_distance", "value", {"tick": 53, "path": ("camera", "observed", "distance"),
+                                        "expected": 1420.125, "tolerance": 0.05}),
+        ("zoom_in_distance", "value", {"tick": 61, "path": ("camera", "observed", "distance"),
+                                       "expected": 1130.536, "tolerance": 0.05}),
+        ("eye_relative_to_target", "value", {"tick": 21, "path": ("camera", "observed", "eye"),
+                                             "expected": [463.2169, -319.7873, 774.2386],
+                                             "tolerance": 0.05}),
+    ],
+    "c3_anim": [
+        ("idle_pinned_clip", "range", {"ticks": [0, 34], "path": ("clip", "key"),
+                                       "expected": 0, "tolerance": 0}),
+        ("idle_pinned_position", "range", {"ticks": [0, 34], "path": ("actor",),
+                                           "expected": {"x": 0.0, "y": 0.0, "speed": 0.0},
+                                           "tolerance": 1e-9}),
+        ("transition_clip_move", "value", {"tick": 35, "path": ("clip", "key"),
+                                           "expected": 1, "tolerance": 0}),
+        ("transition_time_no_reset", "value", {"tick": 35, "path": ("clip", "requested_time"),
+                                               "expected": 1.2, "tolerance": 1e-5}),
+        ("mid_cycle_tick_39", "value", {"tick": 39, "path": ("clip",),
+                                        "expected": {"key": 1, "requested_time": 1.333333},
+                                        "tolerance": 1e-5}),
+        ("mid_cycle_tick_46", "value", {"tick": 46, "path": ("clip",),
+                                        "expected": {"key": 1, "requested_time": 1.566667},
+                                        "tolerance": 1e-5}),
+        ("return_to_idle_clip", "value", {"tick": 50, "path": ("clip",),
+                                          "expected": {"key": 0, "requested_time": 1.7},
+                                          "tolerance": 1e-5}),
+        ("return_to_idle_position", "value", {"tick": 50, "path": ("actor",),
+                                              "expected": {"y": -60.0, "speed": 0.0},
+                                              "tolerance": 1e-3}),
+        ("post_idle_clip", "range", {"ticks": [50, 55], "path": ("clip", "key"),
+                                     "expected": 0, "tolerance": 0}),
+        ("capture_clip_idle_start", "capture_clip", {"capture": "idle_start", "expected": 0}),
+        ("capture_clip_idle_late", "capture_clip", {"capture": "idle_late", "expected": 0}),
+        ("capture_clip_move_mid1", "capture_clip", {"capture": "move_mid1", "expected": 1}),
+        ("capture_clip_move_mid2", "capture_clip", {"capture": "move_mid2", "expected": 1}),
+        ("capture_clip_idle_back", "capture_clip", {"capture": "idle_back", "expected": 0}),
+    ],
+    "c3_interactive": [
+        ("counts_updates", "doc", {"path": ("counts", "updates"),
+                                   "expected": 33, "tolerance": 0}),
+        ("counts_renders", "doc", {"path": ("counts", "renders"),
+                                   "expected": 34, "tolerance": 0}),
+        ("counts_captures", "doc", {"path": ("counts", "captures"),
+                                    "expected": 3, "tolerance": 0}),
+        ("exit_reason_sequence", "doc", {"path": ("exit", "reason"),
+                                         "expected": "sequence", "tolerance": 0}),
+        ("walk_tick_8", "value", {"tick": 8, "path": ("actor",),
+                                  "expected": {"y": 32.0, "yaw": 144.0},
+                                  "tolerance": 1e-2, "angle": True}),
+        ("release_tick_10", "value", {"tick": 10, "path": ("actor",),
+                                      "expected": {"y": 36.0, "speed": 0.0},
+                                      "tolerance": 1e-3}),
+        ("drag_orbit_tick_13", "value", {"tick": 13, "path": ("camera", "observed", "rotation"),
+                                         "expected": -21.0, "tolerance": 0.01, "angle": True}),
+        ("drag_pitch_tick_14", "value", {"tick": 14, "path": ("camera", "observed", "pitch"),
+                                         "expected": 33.0, "tolerance": 0.01}),
+        ("reverse_tick_27", "value", {"tick": 27, "path": ("actor",),
+                                      "expected": {"x": 12.901213, "y": 2.391096, "yaw": 21.0},
+                                      "tolerance": 1e-2, "angle": True}),
+    ],
+}
+
+# Image checks per capture (all measured on the GL reference frame and
+# re-derived by the driver on every run):
+#   samples: exact pixel probes checked with SAMPLE_TOLERANCE (flat prop
+#            colours, +/-1 LSB cross-backend)
+#   actor_min_px / marker_min_px / marker_max_px: colour-class pixel counts
+#            (actor = the tile red/blue families under the omni light, marker =
+#            the flat landmark colour 219,204,71)
+#   centroid shift: fixed-landmark shift between two captures
+C3_IMAGES = {
+    "c3_move": {
+        "golden_capture": "contact",
+        "captures": {
+            "walk_done": {"samples": [(512, 600, (76, 81, 96)), (2, 2, (25, 30, 40))],
+                          "actor_min_px": 8000, "marker_max_px": 0},
+            "contact": {"samples": [(512, 600, (76, 81, 96)), (640, 600, (76, 81, 96))],
+                        "actor_min_px": 8000, "marker_min_px": 12000},
+            "end": {"samples": [(512, 600, (76, 81, 96))],
+                    "actor_min_px": 8000, "marker_min_px": 12000},
+        },
+        "relations": [],
+    },
+    "c3_camera": {
+        "golden_capture": "orbit",
+        "captures": {
+            "hover": {"samples": [(512, 600, (76, 81, 96))],
+                      "actor_min_px": 8000, "marker_max_px": 0},
+            "orbit": {"samples": [(512, 600, (66, 142, 91))],
+                      "actor_min_px": 6000, "marker_min_px": 7000},
+            "orbit_pitch": {"samples": [(512, 600, (76, 81, 96))],
+                            "actor_min_px": 5000, "marker_min_px": 8000},
+            "moved": {"samples": [(512, 600, (76, 81, 96))],
+                      "actor_min_px": 5000, "marker_min_px": 8000},
+            "turn": {"samples": [(512, 600, (76, 81, 96))],
+                     "actor_min_px": 4000, "marker_min_px": 6000},
+            "zoom": {"samples": [(512, 600, (76, 81, 96))],
+                     "actor_min_px": 1200, "marker_min_px": 2500},
+        },
+        # fixed landmark shift: same pitch (49), only the Q rotation changed
+        # (-52.5 -> -67.5 deg) moved marker_w 93.5 px to the right
+        "relations": [{"name": "landmark_shift_right", "from": "orbit_pitch",
+                       "to": "turn", "axis": "marker_centroid_x", "min_delta": 60.0}],
+    },
+    "c3_anim": {
+        "golden_capture": "move_mid2",
+        "captures": {
+            "idle_start": {"samples": [(512, 600, (76, 81, 96))],
+                           "actor_min_px": 8000, "marker_max_px": 0},
+            "idle_late": {"samples": [(512, 600, (76, 81, 96))],
+                          "actor_min_px": 8000, "marker_max_px": 0},
+            "move_mid1": {"samples": [(512, 600, (76, 81, 96))],
+                          "actor_min_px": 8000, "marker_max_px": 0},
+            "move_mid2": {"samples": [(512, 600, (76, 81, 96))],
+                          "actor_min_px": 8000, "marker_max_px": 0},
+            "idle_back": {"samples": [(512, 600, (76, 81, 96))],
+                          "actor_min_px": 8000, "marker_max_px": 0},
+        },
+        "relations": [
+            # idle clip: the bone rises 0 -> 16 units in z over 1.2 s, so the
+            # actor silhouette moves up by ~15 px between local time 1/30 and
+            # 1.133 (the two fixed idle captures)
+            {"name": "idle_pose_rises", "from": "idle_start", "to": "idle_late",
+             "axis": "centroid_y", "max_delta": -10.0},
+            # move clip: the bone x curve (-42 -> +42 over 0.8 s) puts the quad
+            # at local phase 0.533 (tick 39) vs 0.767 (tick 46), 24.5 units
+            # apart = ~25 px on screen
+            {"name": "move_poses_differ", "from": "move_mid1", "to": "move_mid2",
+             "axis": "centroid_x", "abs_min_delta": 12.0},
+            # back at idle, same world position: the silhouette matches the
+            # first idle capture (post-idle frame is not a mid-stride frame)
+            {"name": "idle_back_matches_idle_start", "from": "idle_start", "to": "idle_back",
+             "axis": "bbox_origin", "abs_max_delta": 6.0},
+        ],
+    },
+    "c3_interactive": {
+        "golden_capture": "orbit",
+        "captures": {
+            "walk": {"samples": [(512, 600, (76, 81, 96))],
+                     "actor_min_px": 8000, "marker_max_px": 0},
+            "orbit": {"samples": [(512, 600, (76, 81, 96))],
+                      "actor_min_px": 7000, "marker_min_px": 2000},
+            "reverse": {"samples": [(512, 600, (76, 81, 96))],
+                        "actor_min_px": 8000, "marker_min_px": 4000},
+        },
+        "relations": [],
+    },
+}
+
+C3_LOG_CHECKS = {
+    "c3_interactive": {
+        "init_lines": 1, "loop_enter": 1, "loop_exit": 1,
+        "trace_lines": 1, "done_lines": 1, "min_tick_lines": 30,
+    },
+}
+
+# Similarity / sample floors per c3 scenario.  Rule: the E06 floors apply
+# unchanged (TOLERANCE=2 per channel, MIN_SIMILARITY=99.5 % of pixels,
+# SAMPLE_TOLERANCE=1 LSB on the exact probes).  Every c3 frame is flat-coloured
+# (no text, no glyph-edge blend) and a re-run of the same scenario on the same
+# backend is bit-identical (0 differing pixels, 100.000 %): the floor is kept
+# at the E06 value until all three backends are measured, never lowered.
+C3_FLOORS = {
+    "rule": ("TOLERANCE=%d per channel, MIN_SIMILARITY=%.1f %%, SAMPLE_TOLERANCE=%d LSB; "
+             "same-backend re-run floor recorded separately as observed_rerun" % (
+                 TOLERANCE, MIN_SIMILARITY, SAMPLE_TOLERANCE)),
+}
+
+
+def c3_path(node, path):
+    cur = node
+    for key in path:
+        if isinstance(cur, dict):
+            if key not in cur:
+                raise KeyError("missing key %r" % (key,))
+            cur = cur[key]
+        elif isinstance(cur, list):
+            cur = cur[key]
+        else:
+            raise KeyError("cannot index %r" % (cur,))
+    return cur
+
+
+def c3_scan_forbidden(node, problems, where="$"):
+    """Fail on wall-clock or host-path fields in the deterministic trace."""
+    if isinstance(node, dict):
+        for key in node:
+            if str(key).lower() in C3_FORBIDDEN_KEYS:
+                problems.append("%s.%s: forbidden key in the deterministic trace" % (where, key))
+            c3_scan_forbidden(node[key], problems, "%s.%s" % (where, key))
+    elif isinstance(node, list):
+        for index, item in enumerate(node):
+            c3_scan_forbidden(item, problems, "%s[%d]" % (where, index))
+    elif isinstance(node, str):
+        if node.startswith("/") or (len(node) > 1 and node[1] == ":" and node[0].isalpha()):
+            problems.append("%s: absolute path in the trace (%r)" % (where, node))
+        elif RUN_DIR is not None and str(RUN_DIR) in node:
+            problems.append("%s: host run dir path in the trace" % where)
+
+
+def c3_sequence_paths(name):
+    """Committed sequence for a scenario: manifest entry + pack checksum."""
+    seq_name = name + ".json"
+    problems = []
+    manifest = PACK / "testroom" / "manifest"
+    if not manifest.is_file():
+        return None, None, ["pack manifest not found: %s" % manifest]
+    listed = None
+    for line in manifest.read_text(errors="replace").splitlines():
+        line = line.strip()
+        if line.startswith("sequences") and "=" in line:
+            key, value = line.split("=", 1)
+            if key.strip() == "sequences":
+                listed = value.split()
+    if not listed:
+        problems.append("pack manifest has no sequences line")
+    elif seq_name not in listed:
+        problems.append("sequence %s is not listed in the pack manifest" % seq_name)
+    seq_file = PACK / "testroom" / C3_SEQUENCE_DIR / seq_name
+    if not seq_file.is_file():
+        problems.append("sequence file not found: %s" % seq_file)
+        return seq_file, None, problems
+    digest = hashlib.sha256(seq_file.read_bytes()).hexdigest()
+    sums = HARNESS / "ci" / "pack.SHA256SUMS"
+    if not sums.is_file():
+        problems.append("pack checksum manifest missing: %s" % sums)
+    else:
+        rel = "testroom/sequences/" + seq_name
+        found = None
+        for line in sums.read_text(errors="replace").splitlines():
+            parts = line.split()
+            if len(parts) == 2:
+                if parts[1].lstrip("*") == rel:
+                    found = parts[0]
+        if found is None:
+            problems.append("sequence %s has no ci/pack.SHA256SUMS entry" % seq_name)
+        elif found != digest:
+            problems.append("sequence sha256 %s != ci/pack.SHA256SUMS %s" % (digest, found))
+    return seq_file, digest, problems
+
+
+def validate_c3_trace(doc, scenario, sequence, seq_sha):
+    """Independent validation of the D6 trace schema and identity."""
+    problems = []
+    if not isinstance(doc, dict):
+        return ["trace is not a JSON object"]
+    if doc.get("schema") != C3_TRACE_SCHEMA:
+        problems.append("trace schema %r is not %r" % (doc.get("schema"), C3_TRACE_SCHEMA))
+    if doc.get("scenario") != scenario:
+        problems.append("trace scenario %r is not %r" % (doc.get("scenario"), scenario))
+    info = doc.get("sequence") or {}
+    expect_id = "pack/testroom/sequences/" + scenario + ".json"
+    if info.get("id") != expect_id:
+        problems.append("trace sequence id %r is not %r" % (info.get("id"), expect_id))
+    if info.get("sha256") != seq_sha:
+        problems.append("trace sequence sha256 != committed sequence (%r)" % (info.get("sha256"),))
+    try:
+        dt = float(doc.get("dt"))
+    except (TypeError, ValueError):
+        dt = -1.0
+    if abs(dt - C3_DT) > 1e-6:
+        problems.append("trace dt %r is not 1/30 s" % (doc.get("dt"),))
+    if doc.get("framebuffer") != [FRAME_W, FRAME_H]:
+        problems.append("trace framebuffer %r is not %dx%d" % (doc.get("framebuffer"), FRAME_W, FRAME_H))
+    if doc.get("mode") != "replay":
+        problems.append("trace mode %r is not replay" % (doc.get("mode"),))
+    ticks = doc.get("ticks")
+    if not isinstance(ticks, list) or len(ticks) != len(sequence["ticks"]) + 1:
+        problems.append("trace has %s ticks, expected %d (sequence + terminal)"
+                        % (len(ticks) if isinstance(ticks, list) else None,
+                           len(sequence["ticks"]) + 1))
+    else:
+        for index, rec in enumerate(ticks):
+            if not isinstance(rec, dict):
+                problems.append("tick %d is not an object" % index)
+                continue
+            if rec.get("index") != index:
+                problems.append("tick %d declares index %r" % (index, rec.get("index")))
+            for key in C3_TICK_KEYS:
+                if key not in rec:
+                    problems.append("tick %d has no %r" % (index, key))
+            cam = rec.get("camera") or {}
+            for key in ("requested", "observed", "lagged_target"):
+                if key not in cam:
+                    problems.append("tick %d camera has no %r" % (index, key))
+    counts = doc.get("counts") or {}
+    if counts.get("ticks") != len(sequence["ticks"]) + 1:
+        problems.append("trace counts.ticks %r" % (counts.get("ticks"),))
+    if counts.get("updates") != len(sequence["ticks"]) + 1:
+        problems.append("trace counts.updates %r" % (counts.get("updates"),))
+    if counts.get("renders") != len(sequence["ticks"]) + 2:
+        problems.append("trace counts.renders %r" % (counts.get("renders"),))
+    if counts.get("captures") != len(sequence.get("captures", [])):
+        problems.append("trace counts.captures %r" % (counts.get("captures"),))
+    if counts.get("dropped") != 0:
+        problems.append("trace counts.dropped %r (a negative control is not a valid run)"
+                        % (counts.get("dropped"),))
+    # capture alignment: the trace schedule must be the sequence schedule
+    want_caps = [{"tick": entry["tick"], "id": entry["id"], "name": entry["name"]}
+                 for entry in sequence.get("captures", [])]
+    if doc.get("captures") != want_caps:
+        problems.append("trace capture schedule %r != sequence %r" % (doc.get("captures"), want_caps))
+    exit_info = doc.get("exit") or {}
+    if exit_info.get("reason") != "sequence":
+        problems.append("trace exit reason %r is not sequence" % (exit_info.get("reason"),))
+    if exit_info.get("failed"):
+        problems.append("trace exit failed assertions: %r" % (exit_info.get("failed"),))
+    c3_scan_forbidden(doc, problems)
+    # the scene's named assertions: all present, all pass
+    assertions = doc.get("assertions")
+    if not isinstance(assertions, list) or not assertions:
+        problems.append("trace has no named assertions")
+    else:
+        seen = {}
+        for item in assertions:
+            if not isinstance(item, dict) or not item.get("name"):
+                problems.append("malformed assertion entry %r" % (item,))
+                continue
+            seen[item["name"]] = item
+            for key in ("expected", "actual", "tolerance", "pass"):
+                if key not in item:
+                    problems.append("assertion %s has no %r" % (item["name"], key))
+        for name in C3_SCENE_ASSERTIONS:
+            if name not in seen:
+                problems.append("required scene assertion %r missing" % name)
+            elif seen[name].get("pass") is not True:
+                problems.append("scene assertion %r failed: actual=%r"
+                                % (name, seen[name].get("actual")))
+    return problems
+
+
+def c3_compare_model(doc, rows):
+    """Compare every trace tick with the independent model (documented rules)."""
+    problems = []
+    ticks = doc.get("ticks") or []
+    if len(rows) != len(ticks):
+        return ["model produced %d ticks, trace has %d" % (len(rows), len(ticks))]
+    for index, (want, got) in enumerate(zip(rows, ticks)):
+        issues = []
+        actor = got.get("actor") or {}
+        for key in ("x", "y", "yaw", "speed"):
+            if abs(float(want[key]) - float(actor.get(key, 1e9))) > 1e-3:
+                issues.append("%s want %.6f got %r" % (key, want[key], actor.get(key)))
+        motion = got.get("motion") or {}
+        for name, key in (("attempted", "attempted"), ("applied", "applied")):
+            got_vec = motion.get(name) or [1e9, 1e9]
+            for j in (0, 1):
+                if abs(want[key][j] - float(got_vec[j])) > 1e-3:
+                    issues.append("%s[%d] want %.6f got %r" % (name, j, want[key][j], got_vec[j]))
+        contacts = (got.get("collision") or {}).get("contacts")
+        if list(want["contacts"]) != list(contacts or []):
+            issues.append("contacts want %s got %s" % (want["contacts"], contacts))
+        clip = got.get("clip") or {}
+        if clip.get("key") != want["clip"]:
+            issues.append("clip want %d got %r" % (want["clip"], clip.get("key")))
+        if abs(want["requested_time"] - float(clip.get("requested_time", -1))) > 1e-5:
+            issues.append("requested_time want %.6f got %r" % (want["requested_time"],
+                                                               clip.get("requested_time")))
+        if abs(want["observed_time"] - float(clip.get("observed_time", -1))) > 2e-3:
+            issues.append("observed_time want %.6f got %r" % (want["observed_time"],
+                                                              clip.get("observed_time")))
+        cam = got.get("camera") or {}
+        req = cam.get("requested") or {}
+        obs = cam.get("observed") or {}
+        for key in ("distance", "pitch", "rotation"):
+            if abs(want["tangent"][key] - float(req.get(key, 1e9))) > 0.01:
+                issues.append("requested.%s want %.4f got %r" % (key, want["tangent"][key],
+                                                                 req.get(key)))
+        for j, axis in ((0, "x"), (1, "y")):
+            if abs(want[axis] - float((req.get("target") or [1e9])[j])) > 1e-3:
+                issues.append("requested.target[%d] want %.4f got %r"
+                              % (j, want[axis], req.get("target")))
+            if abs(want["target"][j] - float((obs.get("target") or [1e9])[j])) > 0.01:
+                issues.append("observed.target[%d] want %.4f got %r"
+                              % (j, want["target"][j], obs.get("target")))
+            if abs(want["eye"][j] - float((obs.get("eye") or [1e9])[j])) > 0.01:
+                issues.append("observed.eye[%d] want %.4f got %r"
+                              % (j, want["eye"][j], obs.get("eye")))
+        if abs(want["eye"][2] - float((obs.get("eye") or [0, 0, 1e9])[2])) > 0.01:
+            issues.append("observed.eye[2] want %.4f got %r" % (want["eye"][2], obs.get("eye")))
+        if list(want["held"]) != list(got.get("held") or []):
+            issues.append("held want %s got %r" % (want["held"], got.get("held")))
+        if int(want["drag"]) != int(got.get("drag", -1)):
+            issues.append("drag want %d got %r" % (want["drag"], got.get("drag")))
+        if want.get("pointer_known") and list(want["pointer"]) != list(got.get("pointer") or []):
+            issues.append("pointer want %s got %r" % (want["pointer"], got.get("pointer")))
+        if [list(e) for e in want["observed"]] != [list(e) for e in got.get("observed") or []]:
+            issues.append("observed edges want %s got %r" % (want["observed"], got.get("observed")))
+        if issues:
+            problems.append("tick %d: %s" % (index, "; ".join(issues)))
+            if len(problems) >= 12:
+                break
+    return problems
+
+
+def c3_check_checkpoints(doc, name):
+    """Evaluate the hand-derived named checkpoints against the trace."""
+    ticks = doc.get("ticks") or []
+    results = []
+    for cname, kind, spec in C3_CHECKPOINTS[name]:
+        expected = spec.get("expected")
+        tolerance = spec.get("tolerance", 0.0)
+        entry = {"name": cname, "kind": kind, "expected": expected,
+                 "tolerance": tolerance, "actual": None, "pass": False}
+        try:
+            if kind == "value":
+                actual = c3_path(doc["ticks"][spec["tick"]], spec["path"])
+                entry["actual"] = actual
+                if isinstance(expected, dict):
+                    ok = True
+                    for key, want in expected.items():
+                        got = actual.get(key) if isinstance(actual, dict) else None
+                        if got is None:
+                            ok = False
+                            continue
+                        if isinstance(want, (int, float)) and not isinstance(want, bool):
+                            diff = float(got) - float(want)
+                            if spec.get("angle"):
+                                diff = C3Model.angle_delta(diff)
+                            if abs(diff) > tolerance:
+                                ok = False
+                        elif got != want:
+                            ok = False
+                    entry["pass"] = ok
+                elif isinstance(expected, list):
+                    ok = len(actual) == len(expected) and all(
+                        abs(float(g) - float(w)) <= tolerance for g, w in zip(actual, expected))
+                    entry["pass"] = ok
+                elif isinstance(expected, str) or isinstance(expected, bool):
+                    entry["pass"] = actual == expected
+                else:
+                    diff = float(actual) - float(expected)
+                    if spec.get("angle"):
+                        diff = C3Model.angle_delta(diff)
+                    entry["pass"] = abs(diff) <= tolerance
+            elif kind == "range":
+                ok = True
+                actual = []
+                str_list = (isinstance(expected, list)
+                            and all(isinstance(item, str) for item in expected))
+                for index in range(spec["ticks"][0], spec["ticks"][1] + 1):
+                    got = c3_path(ticks[index], spec["path"])
+                    actual.append(got)
+                    if str_list:
+                        if list(got) != list(expected):
+                            ok = False
+                    elif isinstance(expected, list):
+                        if len(got) != len(expected) or any(
+                                abs(float(g) - float(w)) > tolerance
+                                for g, w in zip(got, expected)):
+                            ok = False
+                    elif isinstance(expected, dict):
+                        if not isinstance(got, dict) or any(
+                                abs(float(got.get(k, 1e9)) - float(v)) > tolerance
+                                for k, v in expected.items()):
+                            ok = False
+                    elif isinstance(expected, bool) or isinstance(expected, str):
+                        if got != expected:
+                            ok = False
+                    else:
+                        if abs(float(got) - float(expected)) > tolerance:
+                            ok = False
+                entry["actual"] = actual[:3] if len(actual) > 3 else actual
+                entry["ticks"] = spec["ticks"]
+                entry["pass"] = ok
+            elif kind == "doc":
+                actual = c3_path(doc, spec["path"])
+                entry["actual"] = actual
+                if isinstance(expected, str) or isinstance(expected, bool):
+                    entry["pass"] = actual == expected
+                else:
+                    entry["pass"] = abs(float(actual) - float(expected)) <= tolerance
+            elif kind == "list":
+                actual = c3_path(ticks[spec["tick"]], spec["path"])
+                entry["actual"] = actual
+                entry["pass"] = list(actual) == list(expected)
+            elif kind == "max":
+                values = [float(c3_path(t, spec["path"])) for t in ticks]
+                entry["actual"] = max(values)
+                entry["pass"] = max(values) <= float(expected) + tolerance
+            elif kind == "sum":
+                total = 0.0
+                for index in range(spec["ticks"][0], spec["ticks"][1] + 1):
+                    total += float(c3_path(ticks[index], spec["path"])[spec["index"]])
+                entry["actual"] = round(total, 6)
+                entry["pass"] = abs(total - float(expected)) <= tolerance
+            elif kind == "edges":
+                down = up = 0
+                for rec in ticks:
+                    for edge in rec.get("dispatched") or []:
+                        if edge[0] == "key_down" and int(edge[1]) == spec["key"]:
+                            down += 1
+                        elif edge[0] == "key_up" and int(edge[1]) == spec["key"]:
+                            up += 1
+                entry["actual"] = {"down": down, "up": up}
+                entry["pass"] = (down == spec["down"] and up == spec["up"])
+            elif kind == "capture_clip":
+                entry["actual"] = None
+                for rec in ticks:
+                    for cap in rec.get("captures") or []:
+                        if cap.get("id") == spec["capture"]:
+                            entry["actual"] = {"tick": rec["index"],
+                                               "clip": rec["clip"]["key"]}
+                entry["pass"] = (entry["actual"] is not None
+                                 and entry["actual"]["clip"] == spec["expected"])
+            else:
+                raise ValueError("unknown checkpoint kind %r" % (kind,))
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            entry["error"] = "%s: %s" % (exc.__class__.__name__, exc)
+            entry["pass"] = False
+        results.append(entry)
+    return results
+
+
+C3_ACTOR_MARKER = (219, 204, 71)
+
+
+def c3_frame_stats(png):
+    """Actor/marker pixel census of a capture (TGA -> PNG converted frame)."""
+    from PIL import Image
+    im = Image.open(png).convert("RGB")
+    w, h = im.size
+    px = im.load()
+    stats = {"size": [w, h], "colors": len(im.getcolors(maxcolors=1 << 24) or []),
+             "actor_px": 0, "marker_px": 0, "actor_bbox": None, "marker_bbox": None,
+             "centroid_x": None, "centroid_y": None, "marker_centroid_x": None,
+             "bbox_origin": None}
+    ax0 = ay0 = 1 << 30
+    ax1 = ay1 = -1
+    mx0 = my0 = 1 << 30
+    mx1 = my1 = -1
+    for y in range(h):
+        for x in range(w):
+            r, g, b = px[x, y]
+            if (r > 25 and r > 2.0 * g and b < 60 and g < 60) or \
+               (b > 25 and b > 2.0 * r and g < 60):
+                stats["actor_px"] += 1
+                if x < ax0:
+                    ax0 = x
+                if y < ay0:
+                    ay0 = y
+                if x > ax1:
+                    ax1 = x
+                if y > ay1:
+                    ay1 = y
+            elif (abs(r - C3_ACTOR_MARKER[0]) <= 1 and abs(g - C3_ACTOR_MARKER[1]) <= 1
+                  and abs(b - C3_ACTOR_MARKER[2]) <= 1):
+                stats["marker_px"] += 1
+                if x < mx0:
+                    mx0 = x
+                if y < my0:
+                    my0 = y
+                if x > mx1:
+                    mx1 = x
+                if y > my1:
+                    my1 = y
+    if stats["actor_px"]:
+        stats["actor_bbox"] = [ax0, ay0, ax1 - ax0 + 1, ay1 - ay0 + 1]
+        stats["bbox_origin"] = [ax0, ay0]
+        stats["centroid_x"] = round((ax0 + ax1) / 2.0, 2)
+        stats["centroid_y"] = round((ay0 + ay1) / 2.0, 2)
+    if stats["marker_px"]:
+        stats["marker_bbox"] = [mx0, my0, mx1 - mx0 + 1, my1 - my0 + 1]
+        stats["marker_centroid_x"] = round((mx0 + mx1) / 2.0, 2)
+    return stats
+
+
+def c3_image_checks(name, pngs, stats):
+    """Named image checks for one scenario: probes, counts, relations."""
+    from PIL import Image
+    problems = []
+    checks = []
+    spec = C3_IMAGES[name]
+    for cap_id, want in spec["captures"].items():
+        if cap_id not in pngs:
+            problems.append("capture %s missing" % cap_id)
+            continue
+        im = Image.open(pngs[cap_id]).convert("RGB")
+        for (x, y, rgb) in want.get("samples", []):
+            got = tuple(im.getpixel((x, y)))
+            delta = [got[i] - rgb[i] for i in range(3)]
+            ok = max(abs(d) for d in delta) <= SAMPLE_TOLERANCE
+            checks.append({"capture": cap_id, "name": "sample_%d_%d" % (x, y),
+                           "expected": list(rgb), "actual": list(got),
+                           "tolerance": SAMPLE_TOLERANCE, "pass": ok})
+            if not ok:
+                problems.append("%s pixel (%d,%d) is %s, expected %s +/-%d"
+                                % (cap_id, x, y, got, rgb, SAMPLE_TOLERANCE))
+        st = stats[cap_id]
+        if "actor_min_px" in want:
+            ok = st["actor_px"] >= want["actor_min_px"]
+            checks.append({"capture": cap_id, "name": "actor_pixels",
+                           "expected": ">= %d" % want["actor_min_px"],
+                           "actual": st["actor_px"], "pass": ok})
+            if not ok:
+                problems.append("%s has %d actor pixels, expected >= %d"
+                                % (cap_id, st["actor_px"], want["actor_min_px"]))
+        if "marker_min_px" in want:
+            ok = st["marker_px"] >= want["marker_min_px"]
+            checks.append({"capture": cap_id, "name": "marker_pixels",
+                           "expected": ">= %d" % want["marker_min_px"],
+                           "actual": st["marker_px"], "pass": ok})
+            if not ok:
+                problems.append("%s has %d marker pixels, expected >= %d"
+                                % (cap_id, st["marker_px"], want["marker_min_px"]))
+        if "marker_max_px" in want:
+            ok = st["marker_px"] <= want["marker_max_px"]
+            checks.append({"capture": cap_id, "name": "marker_absent",
+                           "expected": "<= %d" % want["marker_max_px"],
+                           "actual": st["marker_px"], "pass": ok})
+            if not ok:
+                problems.append("%s has %d marker pixels, expected <= %d"
+                                % (cap_id, st["marker_px"], want["marker_max_px"]))
+    for rel in spec.get("relations", []):
+        a = stats.get(rel["from"], {}).get(rel["axis"])
+        b = stats.get(rel["to"], {}).get(rel["axis"])
+        if a is None or b is None:
+            checks.append({"name": rel["name"], "expected": rel,
+                           "actual": None, "pass": False})
+            problems.append("%s: %s/%s has no %s"
+                            % (rel["name"], rel["from"], rel["to"], rel["axis"]))
+            continue
+        if isinstance(a, list) and isinstance(b, list):
+            # vector value: compare the worst component
+            deltas = [float(bb) - float(aa) for aa, bb in zip(a, b)]
+            delta = max(deltas, key=lambda d: abs(d)) if deltas else 0.0
+        else:
+            deltas = None
+            delta = float(b) - float(a)
+        if "min_delta" in rel:
+            ok = delta >= rel["min_delta"]
+        elif "max_delta" in rel:
+            ok = delta <= rel["max_delta"]
+        elif "abs_min_delta" in rel:
+            ok = abs(delta) >= rel["abs_min_delta"]
+        elif "abs_max_delta" in rel:
+            ok = abs(delta) <= rel["abs_max_delta"]
+        else:
+            raise ValueError("relation %r has no delta rule" % (rel["name"],))
+        checks.append({"name": rel["name"], "expected": rel,
+                       "actual": {"%s.%s" % (rel["from"], rel["axis"]): a,
+                                  "%s.%s" % (rel["to"], rel["axis"]): b,
+                                  "delta": round(delta, 3)}, "pass": ok})
+        if not ok:
+            problems.append("%s: %r -> %r (delta %.3f)" % (rel["name"], a, b, delta))
+    return problems, checks
+
+
+def run_c3(name, accept=False, candidate=False):
+    """Run one c3 scenario: client replay, trace validation, checkpoints, frames."""
+    from PIL import Image
+    res = {"scenario": name, "kind": "c3", "exit_code": -1, "timed_out": False,
+           "seconds": 0.0, "checkpoints": [], "captures": [], "trace": None,
+           "image_checks": [], "problems": []}
+    problem = validate_run_dir()
+    if problem:
+        res["problems"].append(problem)
+        res["ok"] = False
+        res["error"] = problem
+        return res
+    seq_file, seq_sha, seq_problems = c3_sequence_paths(name)
+    if seq_problems:
+        res["problems"].extend(seq_problems)
+        res["ok"] = False
+        res["error"] = seq_problems[0]
+        return res
+    sequence = json.loads(seq_file.read_text())
+    if sequence.get("schema") != C3_SEQUENCE_SCHEMA or sequence.get("sequence") != name:
+        res["problems"].append("sequence %s schema/id mismatch" % seq_file.name)
+        res["ok"] = False
+        return res
+    state_dir = RUN_DIR / C3_STATE_DIR
+    state_dir.mkdir(exist_ok=True)
+    trace_path = state_dir / (name + ".json")
+    if trace_path.is_symlink() or trace_path.exists():
+        trace_path.unlink()          # a stale trace must never pass as fresh
+    # stale captures of this scenario must never pass as captures of this run
+    # (the client refuses to overwrite an existing capture file)
+    for entry in sequence.get("captures", []):
+        old = RUN_DIR / CAPTURE_DIR / entry["name"]
+        if old.is_symlink() or old.exists():
+            try:
+                old.unlink()
+            except OSError as exc:
+                res["problems"].append("cannot remove stale capture %s: %s"
+                                       % (entry["name"], exc))
+    log = RUN_DIR / "logs" / (name + ".log")
+    env = dict(os.environ)
+    env.update({
+        "LD_LIBRARY_PATH": str(RUN_DIR / "runtime"),
+        "OPENMT2_TESTROOM": "1",
+        "OPENMT2_PYTHON_STDLIB": str(LIB_REAL),
+        "OPENMT2_TESTROOM_RUN_DIR": str(RUN_DIR),
+        "OPENMT2_E07_MODE": "replay",
+        "OPENMT2_E07_SEQUENCE": seq_file.name,
+    })
+    started = time.time()
+    timed_out = False
+    with open(log, "wb") as out:
+        proc = subprocess.Popen(["./openmt2"], cwd=str(RUN_DIR), env=env, stdout=out,
+                                stderr=out, start_new_session=True)
+        try:
+            proc.wait(timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+    log_text = log.read_text(errors="replace")
+    res["exit_code"] = proc.returncode
+    res["timed_out"] = timed_out
+    res["seconds"] = round(time.time() - started, 2)
+    script_errors = [l for l in log_text.splitlines() if ":: script call " in l]
+    callback_failures = [l for l in log_text.splitlines() if "script callback failure" in l]
+    res["script_errors"] = script_errors
+    res["callback_failures"] = callback_failures
+    if timed_out:
+        res["problems"].append("timed out")
+    if res["exit_code"] != 0:
+        res["problems"].append("client exit code %s" % res["exit_code"])
+    if script_errors:
+        res["problems"].append("%d script error line(s)" % len(script_errors))
+    if callback_failures:
+        res["problems"].append("%d script callback failure line(s)" % len(callback_failures))
+    post_problem = validate_run_dir()
+    cap_dir = RUN_DIR / CAPTURE_DIR
+    if post_problem is None and not cap_dir.is_dir():
+        post_problem = "capture dir is not a real directory after the run: %s" % cap_dir
+    if post_problem is not None:
+        res["problems"].append(post_problem)
+
+    trace = None
+    trace_sha = None
+    if trace_path.is_symlink():
+        res["problems"].append("trace is a symlink")
+    elif not trace_path.is_file():
+        res["problems"].append("missing trace: state/%s.json was not written" % name)
+    elif trace_path.stat().st_mtime < started - 1.0:
+        res["problems"].append("stale trace: state/%s.json predates this run" % name)
+    else:
+        raw = trace_path.read_bytes()
+        trace_sha = hashlib.sha256(raw).hexdigest()
+        res["trace"] = {"path": "state/%s.json" % name, "bytes": len(raw),
+                        "sha256": trace_sha}
+        try:
+            trace = json.loads(raw)
+        except ValueError as exc:
+            res["problems"].append("trace is not valid JSON: %s" % exc)
+
+    trace_problems = []
+    if trace is not None:
+        trace_problems = validate_c3_trace(trace, name, sequence, seq_sha)
+        res["trace"]["problems"] = trace_problems
+        res["trace"]["valid"] = not trace_problems
+        res["problems"].extend(trace_problems)
+        # the oracle and the checkpoints are evaluated even when the trace
+        # failed validation: a negative-control run must still show which
+        # state checkpoints failed (the trace has to be useful)
+        try:
+            model = C3Model()
+            rows = model.replay(sequence)
+            model_problems = c3_compare_model(trace, rows)
+            res["oracle"] = {"ticks": len(rows), "mismatched": model_problems}
+            res["problems"].extend("oracle: " + p for p in model_problems)
+        except Exception as exc:
+            res["problems"].append("oracle comparison failed: %s: %s"
+                                   % (exc.__class__.__name__, exc))
+        try:
+            res["checkpoints"] = c3_check_checkpoints(trace, name)
+        except Exception as exc:
+            res["problems"].append("checkpoints could not be evaluated: %s: %s"
+                                   % (exc.__class__.__name__, exc))
+            res["checkpoints"] = []
+        for cp in res["checkpoints"]:
+            if not cp["pass"]:
+                res["problems"].append("checkpoint %s failed (expected %r, actual %r%s)"
+                                       % (cp["name"], cp["expected"], cp["actual"],
+                                          " error=" + cp["error"] if cp.get("error") else ""))
+
+    # captures: alignment with the trace/sequence, convert, census, image checks
+    pngs = {}
+    stats = {}
+    capture_problems = []
+    for entry in sequence.get("captures", []):
+        shot_path = cap_dir / entry["name"]
+        if shot_path.is_symlink():
+            capture_problems.append("capture %s is a symlink" % entry["name"])
+            continue
+        if not shot_path.is_file():
+            capture_problems.append("capture %s was not written" % entry["name"])
+            continue
+        png = RUN_DIR / "frames" / (name + "__" + entry["id"] + ".png")
+        try:
+            Image.open(shot_path).convert("RGB").save(png)
+        except Exception as exc:
+            capture_problems.append("capture %s is not a readable TGA: %s: %s"
+                                    % (entry["name"], exc.__class__.__name__, exc))
+            continue
+        st = c3_frame_stats(png)
+        pngs[entry["id"]] = png
+        stats[entry["id"]] = st
+        res["captures"].append({"id": entry["id"], "tick": entry["tick"],
+                                "name": entry["name"], "png": str(png),
+                                "bytes": shot_path.stat().st_size,
+                                "colors": st["colors"], "actor_px": st["actor_px"],
+                                "marker_px": st["marker_px"],
+                                "actor_bbox": st["actor_bbox"],
+                                "centroid": [st["centroid_x"], st["centroid_y"]],
+                                "marker_centroid_x": st["marker_centroid_x"]})
+    res["problems"].extend(capture_problems)
+    if len(pngs) == len(sequence.get("captures", [])):
+        image_problems, image_checks = c3_image_checks(name, pngs, stats)
+        res["image_checks"] = image_checks
+        res["problems"].extend(image_problems)
+    else:
+        res["problems"].append("captures incomplete: %d of %d"
+                               % (len(pngs), len(sequence.get("captures", []))))
+
+    # client log diagnostics (evidence metadata, not deterministic state)
+    diag = {
+        "tick_lines": sum(1 for l in log_text.splitlines() if l.startswith("3C tick=")),
+        "init_lines": sum(1 for l in log_text.splitlines() if l.startswith("3C init ")),
+        "loop_enter": sum(1 for l in log_text.splitlines() if "Entering main engine loop" in l),
+        "loop_exit": sum(1 for l in log_text.splitlines() if "Main engine loop terminated" in l),
+        "trace_lines": sum(1 for l in log_text.splitlines() if l.startswith("3C trace ")),
+        "done_lines": sum(1 for l in log_text.splitlines() if l.startswith("3C done ")),
+        "captured_lines": sum(1 for l in log_text.splitlines() if "frame captured" in l),
+        "sdl_lines": [l for l in log_text.splitlines() if l.startswith("[SDL2]")][:4],
+        "present_errors": [l for l in log_text.splitlines()
+                           if "present" in l.lower() and ("fail" in l.lower()
+                                                          or "error" in l.lower())],
+    }
+    res["client_log"] = diag
+    if name in C3_LOG_CHECKS:
+        want = C3_LOG_CHECKS[name]
+        for key, expected in want.items():
+            actual = diag.get("tick_lines" if key == "min_tick_lines" else key)
+            if key == "min_tick_lines":
+                ok = actual is not None and actual >= expected
+            else:
+                ok = actual == expected
+            res["image_checks"].append({"name": "log_" + key, "expected": expected,
+                                        "actual": actual, "pass": ok})
+            if not ok:
+                res["problems"].append("client log %s=%r, expected %r" % (key, actual, expected))
+    if diag["present_errors"]:
+        res["problems"].append("present errors in the client log: %r" % diag["present_errors"][:2])
+    res["diagnostics"] = {
+        "sdl_driver": [l for l in log_text.splitlines() if "video driver" in l][:1],
+        "renderer_lines": diag["sdl_lines"],
+    }
+
+    # gates: a golden may only be written when every one of them passed
+    refusal = list(res["problems"])
+    if timed_out:
+        refusal.append("timed out")
+    if res["exit_code"] != 0:
+        refusal.append("client exit code %s" % res["exit_code"])
+    if script_errors:
+        refusal.append("%d script error line(s)" % len(script_errors))
+    if callback_failures:
+        refusal.append("%d script callback failure line(s)" % len(callback_failures))
+
+    golden_id = C3_IMAGES[name]["golden_capture"]
+    golden_png = pngs.get(golden_id)
+    golden_file = GOLDEN_DIR / (name + ".png")
+    res["golden_capture"] = golden_id
+    if accept:
+        if refusal:
+            res["golden"] = "refused: " + "; ".join(refusal)
+        elif golden_png is None:
+            res["golden"] = "refused: golden capture %s missing" % golden_id
+            refusal.append("golden capture missing")
+        else:
+            GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
+            Image.open(golden_png).save(golden_file)
+            res["golden"] = "written"
+    elif golden_png is not None:
+        if golden_file.is_file():
+            sim, extra = similarity(golden_file, golden_png)
+            res["similarity"] = round(sim, 3)
+            res["matches_golden"] = sim >= MIN_SIMILARITY
+            res["diff"] = extra
+        else:
+            res["matches_golden"] = None
+            res["note"] = ("no golden for %s (candidate stage)" % name if candidate
+                           else "no golden for %s" % name)
+    res["floors"] = {"similarity": MIN_SIMILARITY, "tolerance": TOLERANCE,
+                     "sample_tolerance": SAMPLE_TOLERANCE, "rule": C3_FLOORS["rule"]}
+    golden_ok = True
+    if accept:
+        golden_ok = (res.get("golden") == "written")
+    else:
+        golden_ok = res.get("matches_golden", None)
+        if golden_ok is None:
+            golden_ok = candidate
+    res["ok"] = (not res["problems"] and res["exit_code"] == 0 and not timed_out
+                 and not script_errors and not callback_failures and bool(golden_ok))
+    return res
+
+
+def selftest_c3_accept_refusals():
+    """accept must refuse a c3 golden unless every gate passed."""
+    global GOLDEN_DIR, TIMEOUT, RUN_DIR
+    import shutil
+    checks = []
+    saved_golden = GOLDEN_DIR
+    saved_timeout = TIMEOUT
+    saved_run_dir = RUN_DIR
+    tmpdir = RUN_DIR / "selftest-c3-goldens"
+    if tmpdir.is_dir():
+        shutil.rmtree(tmpdir)
+    tmpdir.mkdir(parents=True, exist_ok=True)
+    golden_file = tmpdir / "c3_move.png"
+    golden_file.write_bytes(b"selftest-c3-placeholder-golden")
+
+    def digest():
+        return hashlib.sha256(golden_file.read_bytes()).hexdigest() if golden_file.exists() else None
+
+    before = digest()
+    GOLDEN_DIR = tmpdir
+    try:
+        os.environ["OPENMT2_E07_BREAK"] = "1"
+        try:
+            r = run_c3("c3_move", accept=True)
+        finally:
+            del os.environ["OPENMT2_E07_BREAK"]
+        checks.append(("c3 accept refuses valid PNG + callback failure",
+                       str(r.get("golden", "")).startswith("refused")
+                       and digest() == before
+                       and any(c.get("actor_px", 0) > 0 for c in r.get("captures", [])),
+                       r.get("golden", "")))
+
+        TIMEOUT = 0.02
+        try:
+            r = run_c3("c3_move", accept=True)
+        finally:
+            TIMEOUT = saved_timeout
+        checks.append(("c3 accept refuses a timed-out run",
+                       r.get("timed_out") is True
+                       and str(r.get("golden", "")).startswith("refused")
+                       and digest() == before, r.get("golden", "")))
+
+        # bad trace: a fake client writes a valid capture but a malformed trace
+        scratch = saved_run_dir / "selftest-c3-badtrace"
+        if scratch.exists():
+            shutil.rmtree(scratch)
+        (scratch / CAPTURE_DIR).mkdir(parents=True, exist_ok=True)
+        (scratch / "logs").mkdir(exist_ok=True)
+        (scratch / "frames").mkdir(exist_ok=True)
+        (scratch / C3_STATE_DIR).mkdir(exist_ok=True)
+        fake = scratch / "openmt2"
+        fake.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys, time\n"
+            "run = os.getcwd()\n"
+            "caps = os.path.join(run, 'captures')\n"
+            "openmt2 = os.path.join(run, 'openmt2_real')\n"
+            "src = %r\n"
+            "for name in os.listdir(src):\n"
+            "    if name.endswith('.tga'):\n"
+            "        with open(os.path.join(src, name), 'rb') as fh:\n"
+            "            data = fh.read()\n"
+            "        with open(os.path.join(caps, name), 'wb') as fh:\n"
+            "            fh.write(data)\n"
+            "trace = {'schema': 'e07-3c-trace-1', 'scenario': 'c3_move',\n"
+            "         'ticks': [], 'timestamp': 1}\n"
+            "with open(os.path.join(run, 'state', 'c3_move.json'), 'w') as fh:\n"
+            "    json.dump(trace, fh)\n"
+            "sys.exit(0)\n" % (str(RUN_DIR / CAPTURE_DIR),))
+        fake.chmod(0o755)
+        (scratch / "runtime").symlink_to(RUNTIME)
+        RUN_DIR = scratch
+        try:
+            # the fake client must find the real capture dir of this run
+            r = run_c3("c3_move", accept=True)
+        finally:
+            RUN_DIR = saved_run_dir
+        checks.append(("c3 accept refuses a bad trace",
+                       str(r.get("golden", "")).startswith("refused")
+                       and r.get("trace") is not None
+                       and r["trace"].get("valid") is False
+                       and digest() == before,
+                       "; ".join(r.get("problems", [])[:2])))
+    finally:
+        GOLDEN_DIR = saved_golden
+        TIMEOUT = saved_timeout
+        RUN_DIR = saved_run_dir
+    return checks
+
+
+def selftest_c3():
+    """Negative controls for the c3 suite (E06 BREAK/MUTATE untouched)."""
+    global RUN_DIR
+    checks = []
+    # 1. dropped movement event: dispatch/state failure, useful trace, rc 3
+    os.environ["OPENMT2_E07_BREAK"] = "1"
+    try:
+        r = run_c3("c3_move", candidate=True)
+    finally:
+        del os.environ["OPENMT2_E07_BREAK"]
+    trace = None
+    trace_path = RUN_DIR / C3_STATE_DIR / "c3_move.json"
+    if trace_path.is_file():
+        trace = json.loads(trace_path.read_text())
+    failed_assertions = []
+    if trace:
+        failed_assertions = [a["name"] for a in trace.get("assertions", []) if not a.get("pass")]
+    cps = dict((c["name"], c) for c in r.get("checkpoints", []))
+    checks.append((
+        "c3 dropped movement event: rc 3 + named failure + useful trace",
+        r["exit_code"] == 3 and r["ok"] is False
+        and bool(r.get("callback_failures") or r.get("script_errors"))
+        and trace is not None
+        and "dispatch_observed_edges" in failed_assertions
+        and trace.get("exit", {}).get("reason") in ("assertions_failed", "error")
+        and bool(trace.get("ticks"))
+        and any(t.get("dropped") for t in trace.get("ticks", []))
+        and cps.get("walk_distance_10_ticks", {}).get("pass") is False,
+        "failed=%s golden=%s" % (failed_assertions, r.get("golden"))))
+    # 2. actor not drawn: state/trace valid, targeted image check fails
+    os.environ["OPENMT2_E07_MUTATE"] = "draw"
+    try:
+        r = run_c3("c3_move", candidate=True)
+    finally:
+        del os.environ["OPENMT2_E07_MUTATE"]
+    img = dict((c["name"], c) for c in r.get("image_checks", []))
+    checks.append((
+        "c3 suppressed actor draw: trace valid, image assertion fails",
+        r["exit_code"] == 0
+        and r.get("trace", {}).get("valid") is True
+        and all(c["pass"] for c in r.get("checkpoints", []))
+        and any(not c["pass"] and "actor" in c["name"] for c in r.get("image_checks", []))
+        and r["ok"] is False,
+        "ok=%s exit=%s invalid=%s trace=%s caps=%s problems=%s"
+        % (r["ok"], r["exit_code"],
+           [c["name"] for c in r.get("image_checks", []) if not c["pass"]][:3],
+           (r.get("trace") or {}).get("valid"), len(r.get("captures", [])),
+           r.get("problems", [])[:2])))
+    # 3. frozen pose: state/trace valid, the pose-difference check fails
+    os.environ["OPENMT2_E07_MUTATE"] = "pose"
+    try:
+        r = run_c3("c3_anim", candidate=True)
+    finally:
+        del os.environ["OPENMT2_E07_MUTATE"]
+    checks.append((
+        "c3 frozen pose: trace valid, pose landmark check fails",
+        r["exit_code"] == 0
+        and r.get("trace", {}).get("valid") is True
+        and all(c["pass"] for c in r.get("checkpoints", []))
+        and any(not c["pass"] and c["name"] in ("move_poses_differ", "idle_pose_rises")
+                for c in r.get("image_checks", []))
+        and r["ok"] is False,
+        "ok=%s failed=%s" % (r["ok"], [c["name"] for c in r.get("image_checks", [])
+                                       if not c["pass"]][:3])))
+    # 4. accept refusals
+    for label, passed, note in selftest_c3_accept_refusals():
+        checks.append((label, passed, note))
+    # 5. missing / stale trace is red (fake client)
+    saved_run_dir = RUN_DIR
+    for mode in ("missing", "stale"):
+        scratch = saved_run_dir / ("selftest-c3-" + mode)
+        if scratch.exists():
+            shutil.rmtree(scratch)
+        (scratch / CAPTURE_DIR).mkdir(parents=True, exist_ok=True)
+        (scratch / "logs").mkdir(exist_ok=True)
+        (scratch / "frames").mkdir(exist_ok=True)
+        (scratch / C3_STATE_DIR).mkdir(exist_ok=True)
+        (scratch / "runtime").symlink_to(RUNTIME)
+        fake = scratch / "openmt2"
+        if mode == "stale":
+            fake.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys, time\n"
+                "run = os.getcwd()\n"
+                "path = os.path.join(run, 'state', 'c3_move.json')\n"
+                "with open(path, 'w') as fh:\n"
+                "    json.dump({'schema': 'e07-3c-trace-1', 'scenario': 'c3_move'}, fh)\n"
+                "old = time.time() - 3600\n"
+                "os.utime(path, (old, old))\n"
+                "sys.exit(0)\n")
+        else:
+            fake.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, sys\n"
+                "run = os.getcwd()\n"
+                "open(os.path.join(run, 'captures', 'c3_move_walk.tga'), 'wb').write(b'x')\n"
+                "sys.exit(0)\n")
+        fake.chmod(0o755)
+        RUN_DIR = scratch
+        try:
+            r = run_c3("c3_move", candidate=True)
+        finally:
+            RUN_DIR = saved_run_dir
+        checks.append(("c3 %s trace is red" % mode,
+                       r["ok"] is False
+                       and any(mode + " trace" in p for p in r.get("problems", [])),
+                       "; ".join(r.get("problems", [])[:1])))
+    for label, passed, note in checks:
+        print("selftest %-58s %s%s" % (label, "PASS" if passed else "FAIL",
+                                       "" if passed else "  [%s]" % note))
+    return 0 if all(p for _, p, _ in checks) else 1
+
+
 def selftest_accept_refusals():
     """accept must not touch a golden unless every gate passed (E07 P5).
 
@@ -565,7 +2082,14 @@ def selftest():
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "run"
-    names = sys.argv[2:] or SCENARIOS
+    args = list(sys.argv[2:])
+    candidate = False
+    if "--candidate" in args:
+        # c3 candidate stage: a missing golden does not make the run red (the
+        # trace, checkpoints, image checks and the oracle still gate it)
+        candidate = True
+        args.remove("--candidate")
+    names = args or SCENARIOS
     # strict expectation schema (P6): a typo or malformed declaration fails
     # before any client process is started
     errors = validate_expectations()
@@ -575,20 +2099,43 @@ def main():
         return 2
     if mode == "selftest":
         return selftest()
+    if mode == "selftest-c3":
+        prepare()
+        return selftest_c3()
     if mode not in ("run", "accept"):
-        sys.exit("usage: e06_testroom.py run|accept|selftest [scenario ...]")
-    unknown = [n for n in names if n not in SCENARIOS]
+        sys.exit("usage: e06_testroom.py run|accept|selftest|selftest-c3 [--candidate] "
+                 "[scenario ...]")
+    known = list(SCENARIOS) + list(C3_SCENARIOS)
+    unknown = [n for n in names if n not in known]
     if unknown:
         print("e06_testroom: unknown scenario(s): %s (known: %s)"
-              % (", ".join(unknown), ", ".join(SCENARIOS)), file=sys.stderr)
+              % (", ".join(unknown), ", ".join(known)), file=sys.stderr)
         return 2
     prepare()
-    results = [run_scenario(n, accept=(mode == "accept")) for n in names]
+    results = []
+    for name in names:
+        if name in C3_SCENARIOS:
+            results.append(run_c3(name, accept=(mode == "accept"), candidate=candidate))
+        else:
+            results.append(run_scenario(name, accept=(mode == "accept")))
     summary = {"mode": mode, "tolerance": TOLERANCE, "min_similarity": MIN_SIMILARITY,
-               "sample_tolerance": SAMPLE_TOLERANCE,
+               "sample_tolerance": SAMPLE_TOLERANCE, "candidate": candidate,
                "ok": all(r["ok"] for r in results), "results": results}
     (RUN_DIR / "result.json").write_text(json.dumps(summary, indent=1))
     for r in results:
+        if r.get("kind") == "c3":
+            cps = r.get("checkpoints", [])
+            passed = sum(1 for c in cps if c.get("pass"))
+            img = r.get("image_checks", [])
+            img_pass = sum(1 for c in img if c.get("pass"))
+            cps_failed = ",".join(c["name"] for c in cps if not c.get("pass")) or "-"
+            print("%-15s ok=%-5s exit=%-3s trace=%-5s cp=%d/%d img=%d/%d sim=%-7s golden=%-9s %s"
+                  % (r["scenario"], r["ok"], r["exit_code"],
+                     (r.get("trace") or {}).get("valid", "-"), passed, len(cps),
+                     img_pass, len(img), r.get("similarity", "-"),
+                     r.get("golden", r.get("note", "pending")),
+                     ("cp_failed=" + cps_failed) if cps_failed != "-" else ""))
+            continue
         shot = r.get("screenshot") or {}
         note = "TIMEOUT" if r["timed_out"] else ""
         if r.get("callback_failures") or r.get("script_errors"):
