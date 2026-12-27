@@ -244,3 +244,50 @@ Not covered here: native desktop-session runs and host GPU driver comparisons
 CTest/API test targets need `-DBUILD_TESTS=ON` with the superproject test
 targets built and `E06_TESTROOM_HARNESS` set (CMake variables documented in
 `README.md`).
+
+## 8. E07 3C scene (Stage A: assets + shared interactive/replay scene)
+
+Stage A ships the 3C scene and its assets, not the four `c3_*` scenarios and
+their goldens (Stage B). The E06 suite is unchanged: the same pack, the same
+nine scenarios, the same goldens.
+
+Build the E07 client binaries from the tuple (client `feat/e07-3c`, neoeter-python
+`feat/e07-3c`, neoeter GL/VK/GLES unchanged) into `builds/e07-{gl,vk,gles}`, then:
+
+```bash
+# headless smoke of the scene, one backend at a time (Xvfb in the pinned image)
+HARNESS=$ROOT/projects/e06-testroom          # or the worktree
+RUN=$ROOT/test-results/e07-3c-smoke-gl
+E07_TICKS=14 E07_SHOT=scene_interactive.tga \
+  bash <evidence>/scripts/e07_scene_xvfb.sh gl interactive "$HARNESS" "$RUN"
+# replay mode: fixed 1/30 s tick, captures per the sequence schedule
+bash <evidence>/scripts/e07_scene_xvfb.sh gl replay "$HARNESS" "$RUN2" \
+  OPENMT2_E07_SEQUENCE=e07_smoke.json
+```
+
+Manual run on a real session (the only interactive path):
+
+```bash
+./run_testroom_3c.sh                       # GL, interactive, HUD legend
+./run_testroom_3c.sh --backend vk          # VK
+./run_testroom_3c.sh --backend gles        # GLES
+./run_testroom_3c.sh --replay e07_smoke.json
+```
+
+Controls: `W A S D` move/strafe relative to the camera yaw, `Shift` run,
+left-button drag orbit (captured on the button down, hover never orbits),
+`Q`/`E` rotate, `R`/`F` pitch, `+`/`-` zoom, `Esc` quit.
+
+Requirements: a display session for the manual mode, the devkit runtime
+libraries, the embedded CPython 2.7 stdlib and a client built from the E07
+tuple. Offline: the scene reads only the pack and the committed sequence and
+opens no socket; the launcher verifies `ci/pack.SHA256SUMS` first. The headless
+image must already exist locally (no build, no pull).
+
+Generator (committed, deterministic, `--check` verifies the assets):
+
+```bash
+python3 tools/make_actor_gr2.py            # writes e07_actor{, _idle, _move}.gr2
+python3 tools/make_actor_gr2.py --check    # byte-for-byte comparison
+```
+

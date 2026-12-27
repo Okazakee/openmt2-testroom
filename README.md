@@ -18,9 +18,12 @@ tested revisions, base commits and the reproduction procedure are in
 | `pack/Index.dev`, `pack/testroom/manifest`, `pack/testroom/testroom.py` | the testroom pack: entry script with the scenarios (`OPENMT2_TESTROOM_SCENARIO`) |
 | `pack/testroom/tile.tga` | synthetic 64x64 checker texture |
 | `pack/testroom/model.gr2`, `pack/testroom/anim_quad.gr2` | synthetic GR2 assets: static quad, animated quad (2-bone skeleton, position track) |
-| `tools/make_synthetic_gr2.py`, `tools/make_animated_gr2.py` | their generators (`--check` verifies the committed asset) |
+| `pack/testroom/e07_actor.gr2`, `e07_actor_idle.gr2`, `e07_actor_move.gr2` | E07 3C actor: base model + two single-clip animations (keys 0 idle, 1 move), 2-bone skeleton, upright quad |
+| `pack/testroom/sequences/e07_smoke.json` | E07 replay smoke sequence (Stage A; Stage B adds the four `c3_*` sequences) |
+| `tools/make_synthetic_gr2.py`, `tools/make_animated_gr2.py`, `tools/make_actor_gr2.py` | their generators (`--check` verifies the committed asset) |
 | `e06_testroom.py` | the driver: `run` / `accept` / `selftest` |
 | `run_testroom.sh` | thin wrapper: `run_testroom.sh run [scenario…]` |
+| `run_testroom_3c.sh` | E07 3C scene launcher: interactive mode on the desktop, or `--replay <sequence>` |
 | `goldens/<scenario>.png`, `goldens/SHA256SUMS` | the nine original accepted golden frames (1024x768 RGB), captured from the synthetic scenes |
 | `ci/` | session and headless CI scripts plus the derived devkit Dockerfile |
 | `REPRODUCE.md` | tested revisions, build and run procedure on a fresh machine |
@@ -108,6 +111,123 @@ may name an unknown scenario, and samples/regions must be integers inside the
 pinned 1024x768 frame. An unknown or malformed declaration, or an unknown
 scenario name on the command line, fails with exit 2 and a clear message
 instead of being silently ignored.
+
+## E07 3C scene (interactive / replay)
+
+The same pack entry `pack/testroom/testroom.py` also carries the E07 3C
+(Character, Control, Camera) scene. Nothing of the E06 scenarios changes: with
+`OPENMT2_E07_MODE` unset the file behaves exactly as before (the E06 scenario
+named by `OPENMT2_TESTROOM_SCENARIO`, 1024x786 request, `Screenshot(); Process();
+Exit()`).
+
+### Modes and knobs
+
+| Variable | Effect |
+|---|---|
+| `OPENMT2_E07_MODE=interactive` | manual scene: real window, real input, real elapsed time clamped per tick, 2D HUD legend, Esc quits |
+| `OPENMT2_E07_MODE=replay` | the same scene driven by a committed sequence: fixed 1/30 s tick, no wall clock, no HUD, captures per the sequence schedule |
+| `OPENMT2_E07_SEQUENCE=<name>.json` | replay: the sequence file under `RUN_DIR/pack/testroom/sequences` (no `__file__` inference, no writable fallback, fail closed) |
+| `OPENMT2_E07_TICKS=<N>` | interactive smoke only: bound the loop to N ticks (unbounded when unset) |
+| `OPENMT2_E07_SHOT=<name>.tga` | interactive smoke only: capture on the last bounded tick |
+
+Launch (manual, real session):
+
+```bash
+./run_testroom_3c.sh                       # gl, interactive
+./run_testroom_3c.sh --backend vk          # or gles
+./run_testroom_3c.sh --replay e07_smoke.json   # replay on the desktop
+./run_testroom_3c.sh --ticks 30 --shot smoke.tga   # bounded interactive smoke
+```
+
+### Controls (interactive)
+
+| Input | Action |
+|---|---|
+| `W` `A` `S` `D` | move / strafe relative to the camera yaw; the actor turns to the movement direction (shortest angle, 540 deg/s) |
+| `Shift` | run (260 u/s) instead of walk (120 u/s) |
+| left button + drag | orbit: pointer x rotates, pointer y pitches; the drag is captured on the button down and anchored there, hover never orbits |
+| `Q` / `E` | rotate the camera (-/+ 90 deg/s) |
+| `R` / `F` | pitch (-/+ 60 deg/s), clamped to [-10, 70] |
+| `+` / `-` | zoom in / out (distance 300..1500) |
+| `Esc` | quit |
+
+### How the scene is wired
+
+- **Input seam (D1):** window callbacks only. `OnKeyDown`/`OnKeyUp` maintain the
+  held-key set; `OnMouseLeftButtonDown` captures the drag and anchors it at the
+  current pointer, `OnMouseLeftButtonUp` and `OnFocusLost` release it (focus
+  loss also clears the held keys). The pointer is polled once per tick with
+  `wndMgr.GetMousePosition()`; there is no `OnMouseMove` script callback. Replay
+  dispatches the sequence with `wndMgr.RunKeyDown/Up`, `RunMouseMove`,
+  `RunMouseLeftButtonDown/Up` and `RunFocusLost` only; no Python handler is
+  called directly.
+- **Camera (D5):** written only with `app.SetCenterPosition(x, y, z)` and
+  `app.SetCamera(distance, pitch, rotation, height)` and read back with
+  `app.GetCamera()`, `grp.GetCameraPosition()`, `grp.GetTargetPosition()`.
+  `grp.SetEyeCamera` is never called. The 3D pass re-installs the engine camera
+  view matrix through the `PushState`/`PopState` pair, so the frame shows
+  exactly the camera the client holds; `app.SetCenterPosition` lands one frame
+  later (`Process` applies it), `app.SetCamera` immediately. Every tick checks
+  the readback (target, look height, eye) against the submission and fails
+  closed on a mismatch.
+- **Actor:** one `grpThing` handle, two single-clip GR2 files registered on
+  motion keys 0/1, clip switched only at a strictly increasing local time, zero
+  blend, fixed tick, wrap with a clip re-arm; `SetLocalTime` then
+  `Update` (update + deform) then `Render`. `SetPosition`/`SetRotation` commit
+  the world matrix (binding change in neoeter-python).
+- **Collision (script-side):** a box footprint (half extent 34) against
+  `ARENA_LIMIT` and the two solid props (`pillar_a`, `block_b`), bounded
+  substeps of at most 4 units and an axis-separated edge-slide policy; the
+  attempted and applied displacement plus the contact faces are logged per tick.
+- **Scene data:** `ARENA_LIMIT` and the `E07_PROPS` table (id, kind, box,
+  height, colour) are the single source for the rendered props and for the
+  collision boxes; the four walls are derived from `ARENA_LIMIT`.
+- **Rendering (D5):** 1024x768, opaque background drawn by the scene, depth
+  cleared between the 2D background and the 3D pass, 2D HUD legend only in
+  interactive mode. The E06 `FrameClear` is untouched.
+
+### Sequence schema (`e07-3c-replay-1`, Stage A contract)
+
+```json
+{
+  "schema": "e07-3c-replay-1",
+  "sequence": "name",
+  "dt": 0.03333333333333333,
+  "captures": [{"tick": 10, "name": "shot.tga"}],
+  "ticks": [{"tick": 0, "commands": [["key_down", 17], ["mouse_move", 512, 384]]}]
+}
+```
+
+Commands: `key_down`/`key_up` (DIK code 0..255), `mouse_move`,
+`mouse_left_down`, `mouse_left_up` (x 0..1023, y 0..767), `focus_lost`.
+One sequence tick = one update/render pair; after the last sequence tick the
+scene runs one terminal tick and exits one frame later (so a capture armed on
+the terminal tick is written). Steps are clamped to 0..1023 / 0..767, capture
+names must be relative `.tga` basenames, unknown commands, a wrong schema, a
+dt other than 1/30 s or a missing sequence fail closed.
+
+### Manual vs automated
+
+- **Manual:** interactive mode with the launcher on a real desktop session
+  (Wayland or X11; the launcher never forces SDL_VIDEODRIVER and never starts
+  Xvfb). HUD legend and live state line are part of this mode.
+- **Automated:** replay mode, driven by a sequence; N ticks, captures through
+  `app.Screenshot` into `<run_dir>/captures`, exit 0, no HUD, no wall clock.
+  Stage A commits one smoke sequence; the four `c3_*` scenarios, their
+  assertions, traces, goldens and CI selection land in Stage B.
+
+### Host requirements and offline limits
+
+- Display session for the manual mode (`WAYLAND_DISPLAY` or `DISPLAY`); the
+  headless smoke runs under Xvfb inside the pinned headless image with no
+  display session on the host.
+- Devkit runtime libraries (`builds/devkit-dist/runtime`), the embedded
+  CPython 2.7 stdlib (`test-results/e06-run/lib_real` by default) and a client
+  built from the E07 tuple (`builds/e07-{gl,vk,gles}/openmt2`).
+- The scene reads only the pack and the sequence file and opens no socket; the
+  launcher verifies `ci/pack.SHA256SUMS` before launch. Offline limits are the
+  E06 ones: the headless image must already exist locally and the runtime and
+  stdlib must be present on the host.
 
 ## Rules
 

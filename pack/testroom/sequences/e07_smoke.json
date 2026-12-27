@@ -1,0 +1,31 @@
+{
+  "schema": "e07-3c-replay-1",
+  "sequence": "e07_smoke",
+  "doc": "Stage A replay smoke: hover (no orbit), hold W to walk, release, then a left-button drag orbit. No assertions yet: Stage B adds the four c3_* sequences and their checkpoints.",
+  "dt": 0.03333333333333333,
+  "captures": [
+    {"tick": 10, "name": "e07_smoke_move.tga"},
+    {"tick": 18, "name": "e07_smoke_orbit.tga"}
+  ],
+  "ticks": [
+    {"tick": 0, "commands": []},
+    {"tick": 1, "commands": [["mouse_move", 512, 384]]},
+    {"tick": 2, "commands": [["key_down", 17]]},
+    {"tick": 3, "commands": []},
+    {"tick": 4, "commands": []},
+    {"tick": 5, "commands": []},
+    {"tick": 6, "commands": []},
+    {"tick": 7, "commands": []},
+    {"tick": 8, "commands": []},
+    {"tick": 9, "commands": []},
+    {"tick": 10, "commands": []},
+    {"tick": 11, "commands": [["key_up", 17]]},
+    {"tick": 12, "commands": []},
+    {"tick": 13, "commands": [["mouse_move", 512, 384], ["mouse_left_down", 512, 384]]},
+    {"tick": 14, "commands": [["mouse_move", 542, 384]]},
+    {"tick": 15, "commands": [["mouse_move", 572, 384]]},
+    {"tick": 16, "commands": [["mouse_left_up", 572, 384]]},
+    {"tick": 17, "commands": []},
+    {"tick": 18, "commands": []}
+  ]
+}
