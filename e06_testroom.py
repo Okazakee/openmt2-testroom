@@ -97,6 +97,90 @@ EXPECTATIONS = {
 }
 
 
+# Strict schema for EXPECTATIONS (E07 P6): only these keys are allowed and
+# every scenario in SCENARIOS must declare an entry; unknown keys, unknown
+# scenarios and malformed samples/regions fail before anything runs.
+EXPECTATION_KEYS = frozenset(("min_colors", "max_colors", "samples", "regions"))
+FRAME_W, FRAME_H = 1024, 768   # pinned capture dimensions (1024x768 RGB)
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def validate_expectations(expectations=None, scenarios=None):
+    """Return a list of schema errors (empty when the table is valid)."""
+    exps = EXPECTATIONS if expectations is None else expectations
+    scens = SCENARIOS if scenarios is None else scenarios
+    errors = []
+    if not isinstance(scens, (list, tuple)) or not scens:
+        errors.append("SCENARIOS must be a non-empty list")
+        scens = []
+    seen = set()
+    for s in scens:
+        if not isinstance(s, str) or not s:
+            errors.append("SCENARIOS entry %r is not a non-empty string" % (s,))
+        elif s in seen:
+            errors.append("SCENARIOS lists '%s' twice" % s)
+        else:
+            seen.add(s)
+    if not isinstance(exps, dict):
+        return errors + ["EXPECTATIONS must be a dict"]
+    for name in exps:
+        if name not in seen:
+            errors.append("EXPECTATIONS has unknown scenario '%s' (not in SCENARIOS)" % name)
+    for name in scens:
+        if name not in exps:
+            errors.append("scenario '%s' has no EXPECTATIONS entry" % name)
+            continue
+        exp = exps[name]
+        if not isinstance(exp, dict) or not exp:
+            errors.append("%s: expectations must be a non-empty dict" % name)
+            continue
+        for k in exp:
+            if k not in EXPECTATION_KEYS:
+                errors.append("%s: unknown expectation key '%s' (allowed: %s)"
+                              % (name, k, ", ".join(sorted(EXPECTATION_KEYS))))
+        for k in ("min_colors", "max_colors"):
+            if k in exp and (not _is_int(exp[k]) or exp[k] < 0):
+                errors.append("%s: %s must be a non-negative int" % (name, k))
+        if ("min_colors" in exp and "max_colors" in exp and _is_int(exp["min_colors"])
+                and _is_int(exp["max_colors"]) and exp["min_colors"] > exp["max_colors"]):
+            errors.append("%s: min_colors > max_colors" % name)
+        samples = exp.get("samples", [])
+        if not isinstance(samples, (list, tuple)):
+            errors.append("%s: samples must be a list" % name)
+        else:
+            for i, s in enumerate(samples):
+                if not isinstance(s, (list, tuple)) or len(s) != 3:
+                    errors.append("%s: sample[%d] must be (x, y, (r, g, b))" % (name, i))
+                    continue
+                x, y, rgb = s
+                if not _is_int(x) or not _is_int(y) or not (0 <= x < FRAME_W and 0 <= y < FRAME_H):
+                    errors.append("%s: sample[%d] pixel (%r, %r) outside the %dx%d frame"
+                                  % (name, i, x, y, FRAME_W, FRAME_H))
+                if (not isinstance(rgb, (list, tuple)) or len(rgb) != 3
+                        or not all(_is_int(c) and 0 <= c <= 255 for c in rgb)):
+                    errors.append("%s: sample[%d] colour %r is not 3 ints in 0..255" % (name, i, rgb))
+        regions = exp.get("regions", {})
+        if not isinstance(regions, dict):
+            errors.append("%s: regions must be a dict of label -> (x, y, w, h)" % name)
+        else:
+            for label, box in regions.items():
+                if not isinstance(label, str) or not label:
+                    errors.append("%s: region label %r is not a non-empty string" % (name, label))
+                    continue
+                if (not isinstance(box, (list, tuple)) or len(box) != 4
+                        or not all(_is_int(v) for v in box)):
+                    errors.append("%s: region '%s' must be 4 ints (x, y, w, h)" % (name, label))
+                    continue
+                x, y, w, h = box
+                if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > FRAME_W or y + h > FRAME_H:
+                    errors.append("%s: region '%s' (%d,%d,%d,%d) is outside the %dx%d frame"
+                                  % (name, label, x, y, w, h, FRAME_W, FRAME_H))
+    return errors
+
+
 def prepare():
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     (RUN_DIR / "frames").mkdir(exist_ok=True)
@@ -314,10 +398,33 @@ def selftest_accept_refusals():
     return checks
 
 
+def selftest_expectations_schema():
+    """The strict EXPECTATIONS schema rejects unknown/malformed declarations."""
+    checks = [("expectations schema accepts the committed table",
+               not validate_expectations())]
+    bad = dict(EXPECTATIONS)
+    bad["ui_2d"] = dict(EXPECTATIONS["ui_2d"], unknown_key=1)
+    checks.append(("schema rejects an unknown expectation key",
+                   bool(validate_expectations(bad, SCENARIOS))))
+    bad = dict(EXPECTATIONS)
+    bad["no_such_scenario"] = {"min_colors": 1}
+    checks.append(("schema rejects an unknown scenario section",
+                   bool(validate_expectations(bad, SCENARIOS))))
+    bad = dict(EXPECTATIONS)
+    bad["ui_2d"] = {"samples": [(512, FRAME_H + 1, (1, 2, 3))]}
+    checks.append(("schema rejects an out-of-frame sample",
+                   bool(validate_expectations(bad, SCENARIOS))))
+    bad = dict(EXPECTATIONS)
+    bad["ui_2d"] = {"regions": {"bar": (900, 600, 400, 300)}}
+    checks.append(("schema rejects an out-of-frame region",
+                   bool(validate_expectations(bad, SCENARIOS))))
+    return checks
+
+
 def selftest():
     """Negative controls: the harness must fail when the client breaks on purpose."""
+    checks = selftest_expectations_schema()
     prepare()
-    checks = []
     os.environ["OPENMT2_TESTROOM_BREAK"] = "1"
     try:
         r = run_scenario("ui_2d")
@@ -342,10 +449,22 @@ def selftest():
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "run"
     names = sys.argv[2:] or SCENARIOS
+    # strict expectation schema (P6): a typo or malformed declaration fails
+    # before any client process is started
+    errors = validate_expectations()
+    if errors:
+        for e in errors:
+            print("e06_testroom: expectations schema: %s" % e, file=sys.stderr)
+        return 2
     if mode == "selftest":
         return selftest()
     if mode not in ("run", "accept"):
         sys.exit("usage: e06_testroom.py run|accept|selftest [scenario ...]")
+    unknown = [n for n in names if n not in SCENARIOS]
+    if unknown:
+        print("e06_testroom: unknown scenario(s): %s (known: %s)"
+              % (", ".join(unknown), ", ".join(SCENARIOS)), file=sys.stderr)
+        return 2
     prepare()
     results = [run_scenario(n, accept=(mode == "accept")) for n in names]
     summary = {"mode": mode, "tolerance": TOLERANCE, "min_similarity": MIN_SIMILARITY,

@@ -74,6 +74,14 @@ golden bytes untouched. `selftest` exercises that refusal three ways (valid
 PNG + callback failure, failed assertions, timeout; golden hash compared
 before/after) on a scratch golden directory under the run dir.
 
+`EXPECTATIONS` is validated strictly before anything runs (`validate_expectations`,
+also covered by `selftest`): only `min_colors`, `max_colors`, `samples` and
+`regions` are allowed, every scenario in `SCENARIOS` needs an entry, no entry
+may name an unknown scenario, and samples/regions must be integers inside the
+pinned 1024x768 frame. An unknown or malformed declaration, or an unknown
+scenario name on the command line, fails with exit 2 and a clear message
+instead of being silently ignored.
+
 ## Rules
 
 - Renderer code is not touched to make a scenario pass: a blank or wrong frame
