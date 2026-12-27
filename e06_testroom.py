@@ -979,6 +979,8 @@ C3_IMAGES = {
         # The colour-class floor alone only counts pixels; the exact probe pins
         # the lit colour of all three channels, so a single channel that stops
         # being lit (the RF c3_anim green-channel flake) fails on the capture.
+        # Re-derivation: the five actor sample tuples must be re-derived if a
+        # c3_anim golden is ever re-promoted.
         "captures": {
             "idle_start": {"samples": [(512, 600, (76, 81, 96)), (508, 389, (59, 12, 12))],
                            "actor_min_px": 8000, "marker_max_px": 0},
