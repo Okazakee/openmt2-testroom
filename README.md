@@ -99,10 +99,18 @@ Per backend label the wrapper maps to the canonical build and its own run dir
 `gles`: `LIBGL_ALWAYS_SOFTWARE=1` `GALLIUM_DRIVER=llvmpipe`), then runs
 `ci/e06_ci.sh --label <label>` (selftest + the nine scenarios) inside the
 container. The container runs as the host uid:gid with `~/openmt2` mounted at
-`/home/okazakee/openmt2` (no root-owned leftovers), `--network none`, and
-`--security-opt seccomp=unconfined` so `e06_ci.sh` can also run the driver
-under `unshare -rn` inside the container. It stops its own Xvfb (`:99`,
-`-nolisten tcp -ac`) and removes its own container. Default stdlib inside the
+`/home/okazakee/openmt2` (no root-owned leftovers) and `--network none`; the
+isolation boundary is that empty network namespace under Docker's **default**
+seccomp profile (`seccomp=unconfined` is not used). Headless mode passes
+`--no-unshare` to `e06_ci.sh` and proves the boundary with
+`ci/isolation_probe.py` before any test runs: the container must have only
+`lo`, DNS/UDP/TCP to the outside must fail, no TCP listener (or port below
+1024) may exist and the X socket must be on the private container tmpfs. The
+probe summary is recorded in `env.txt` (`isolation ... verdict=PASS`); a
+failing probe aborts the run with exit 2. Host runs of `e06_ci.sh` outside the
+container still use `unshare -rn`. The wrapper stops its own Xvfb (`:99`,
+`-nolisten tcp -ac`, container-only: the `-ac` invocation is never used for a
+host display) and removes its own container. Default stdlib inside the
 container is `/usr/local/lib/python2.7` (verified against
 `CheckPythonLibraryFilenames`); override with `E06_STDLIB`.
 

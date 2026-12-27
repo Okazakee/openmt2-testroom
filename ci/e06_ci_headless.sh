@@ -12,10 +12,13 @@
 #   --user $(id -u):$(id -g)   files stay owned by the host user (no root leftovers)
 #   -v ~/openmt2:/home/okazakee/openmt2  HOME=/home/okazakee (ROOT=~/openmt2)
 #   --tmpfs /tmp               private /tmp for the X11 socket (mode 1777)
-#   --network none             no network interfaces (offline proof)
-#   --security-opt seccomp=unconfined  lets e06_ci.sh run `unshare -rn` inside
-#                              the container (default docker seccomp returns EPERM)
+#   --network none             the isolation boundary: the container has only `lo`
+#   (default docker seccomp profile; seccomp=unconfined is NOT used)
 #   --entrypoint bash          skip the devkit build entrypoint
+# Inside the container `unshare -rn` is not permitted under the default seccomp
+# profile and is not needed: headless mode passes --no-unshare to e06_ci.sh and
+# the offline claim rests on --network none, proved by ci/isolation_probe.py
+# (only lo, DNS/UDP/TCP fail, no listener, X socket on the private tmpfs).
 # Only the container this script creates (unique name) is ever removed.
 #
 # Inner mode (inside the container):
@@ -139,7 +142,6 @@ if [ "${E06_HEADLESS_INNER:-}" != 1 ]; then
   docker run --rm --name "$cname" \
     --user "$(id -u):$(id -g)" \
     --network none \
-    --security-opt seccomp=unconfined \
     --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777 \
     -v "$ROOT:$CROOT" \
     "${mount_args[@]}" \
@@ -222,15 +224,25 @@ unset WAYLAND_DISPLAY WAYLAND_SOCKET XDG_SESSION_TYPE SDL_VIDEODRIVER SDL_VIDEO_
 export XDG_RUNTIME_DIR=/tmp/e06-xdg-runtime
 mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 
-# offline: prefer `unshare -rn` (ci.sh wraps the driver); inside the container
-# this needs --security-opt seccomp=unconfined. The container is also started
-# with --network none, so with or without unshare there is no network.
-offline_args=()
-if command -v unshare >/dev/null 2>&1 && unshare -rn true 2>/dev/null; then
-  offline_mode="unshare -rn inside container (container also --network none)"
+# offline (P1): the isolation boundary is `docker --network none` under the
+# default docker seccomp profile.  Headless mode never relies on `unshare -rn`
+# inside the container: it passes --no-unshare explicitly and proves the
+# boundary with ci/isolation_probe.py, which fails the run unless the
+# container has only `lo`, DNS/UDP/TCP to the outside fail, no TCP listener
+# (or port < 1024) exists and the X socket is on the private tmpfs.
+offline_args=(--no-unshare)
+offline_mode="docker --network none (headless, --no-unshare, default seccomp)"
+
+# isolation probe: run after Xvfb is up so its socket is also checked.  The
+# summary line goes into the evidence metadata; a failing probe aborts before
+# any test runs (exit 2, preflight).
+ISOLATION_LINE=
+if probe_out=$(python3 "$CI_DIR/isolation_probe.py" --display "$DISPLAY" 2>&1); then
+  ISOLATION_LINE=$probe_out
 else
-  offline_args=(--no-unshare)
-  offline_mode="docker --network none (unshare -rn not permitted inside container)"
+  echo "e06_ci_headless: isolation probe failed - refusing to run" >&2
+  echo "$probe_out" >&2
+  exit 2
 fi
 
 # capture optional --artifacts DIR so headless metadata is added afterwards
@@ -245,20 +257,27 @@ echo "== e06_ci_headless label=$label display=$DISPLAY xvfb_pid=$XVFB_PID offlin
 bash "$HARNESS_CI/e06_ci.sh" --label "$label" "${offline_args[@]}" "$@"
 rc=$?
 
+meta_block() {
+  echo "--- headless (e06_ci_headless.sh) ---"
+  echo "headless_image: ${E06_HEADLESS_IMAGE:-unknown}"
+  echo "headless_xvfb: $DISPLAY_NUM screen=$SCREEN -nolisten tcp -ac (container tmpfs only)"
+  echo "headless_video: DISPLAY=$DISPLAY WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-<unset>} SDL_VIDEODRIVER=${SDL_VIDEODRIVER:-<unset>}"
+  echo "headless_offline: $offline_mode"
+  echo "headless_seccomp: docker default profile (seccomp=unconfined not used)"
+  echo "container_net_interfaces: $(ls /sys/class/net 2>/dev/null | tr '\n' ' ')"
+  echo "$ISOLATION_LINE"
+  echo "container_os: $(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-unknown}")"
+  echo "container_hostname: $(cat /etc/hostname 2>/dev/null)"
+  echo "container_vulkan_icds: $(ls /usr/share/vulkan/icd.d 2>/dev/null | tr '\n' ' ')"
+  echo "container_egl_vendors: $(ls /usr/share/glvnd/egl_vendor.d 2>/dev/null | tr '\n' ' ')"
+}
+
+# always keep the headless metadata next to the run (the run dir is a host
+# bind mount), and append it to the artifact env.txt when --artifacts was given
+meta_block > "$E06_RUN_DIR/headless_meta.txt" 2>&1 || true
 if [ -n "$ART" ] && [ -d "$ART" ]; then
   [ -f "$XVFB_LOG" ] && cp -f "$XVFB_LOG" "$ART/xvfb.log"
-  {
-    echo "--- headless (e06_ci_headless.sh) ---"
-    echo "headless_image: ${E06_HEADLESS_IMAGE:-unknown}"
-    echo "headless_xvfb: $DISPLAY_NUM screen=$SCREEN -nolisten tcp -ac"
-    echo "headless_video: DISPLAY=$DISPLAY WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-<unset>} SDL_VIDEODRIVER=${SDL_VIDEODRIVER:-<unset>}"
-    echo "headless_offline: $offline_mode"
-    echo "container_net_interfaces: $(ls /sys/class/net 2>/dev/null | tr '\n' ' ')"
-    echo "container_unshare_probe: $(unshare -rn sh -c 'ls /sys/class/net' 2>&1 | tr '\n' ' ')"
-    echo "container_os: $(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-unknown}")"
-    echo "container_hostname: $(cat /etc/hostname 2>/dev/null)"
-    echo "container_vulkan_icds: $(ls /usr/share/vulkan/icd.d 2>/dev/null | tr '\n' ' ')"
-  } >> "$ART/env.txt"
+  meta_block >> "$ART/env.txt"
   (cd "$ART" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS 2>/dev/null) || true
 fi
 exit "$rc"
