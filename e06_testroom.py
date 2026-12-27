@@ -326,8 +326,21 @@ def run_scenario(name, accept=False):
     res = {"scenario": name, "exit_code": proc.returncode, "timed_out": timed_out,
            "seconds": round(time.time() - started, 2), "screenshot": None,
            "script_errors": script_errors, "callback_failures": callback_failures}
+    # E07 R1-04: re-validate the run dir AFTER the client exited, before
+    # reading the capture.  captures/ must be a real directory (not a symlink,
+    # not missing) and the capture itself must not be a symlink; a swap made
+    # while the client ran makes the scenario red without reading outside.
+    post_problem = validate_run_dir()
+    cap = RUN_DIR / CAPTURE_DIR
+    if post_problem is None:
+        if not cap.is_dir():
+            post_problem = "capture dir is not a real directory after the run: %s" % cap
+    if post_problem is None and shot.is_symlink():
+        post_problem = "capture is a symlink after the run: %s" % shot
+    if post_problem is not None:
+        res["error"] = post_problem
     png = None
-    if shot.exists():
+    if post_problem is None and shot.exists():
         png = RUN_DIR / "frames" / (name + ".png")
         Image.open(shot).convert("RGB").save(png)
         colors = Image.open(png).convert("RGB").getcolors(maxcolors=1 << 24) or []
@@ -342,6 +355,8 @@ def run_scenario(name, accept=False):
     # (process exit, timeout, script errors, callback failures, assertions).
     # Accept refusal is decided BEFORE any write.
     refusal = []
+    if post_problem is not None:
+        refusal.append(post_problem)
     if res["screenshot"] is None:
         refusal.append("no screenshot captured")
     if timed_out:
@@ -468,6 +483,60 @@ def selftest_expectations_schema():
     return checks
 
 
+def selftest_postrun_validation():
+    """E07 R1-04: the run dir is re-validated after the client exits.
+
+    A fake client swaps captures/ for a symlink to an outside directory with a
+    planted TGA between start and read.  run_scenario must refuse the capture
+    (scenario red, no PNG converted, nothing written outside).
+    """
+    import shutil
+    global RUN_DIR
+    checks = []
+    saved_run_dir = RUN_DIR
+    scratch = saved_run_dir / "selftest-postrun"
+    outside = saved_run_dir / "selftest-postrun-outside"
+    if scratch.exists():
+        shutil.rmtree(scratch)
+    if outside.exists():
+        shutil.rmtree(outside)
+    (scratch / CAPTURE_DIR).mkdir(parents=True, exist_ok=True)
+    (scratch / "logs").mkdir(exist_ok=True)
+    (scratch / "frames").mkdir(exist_ok=True)
+    outside.mkdir(parents=True)
+    planted = b"outside-planted-tga"
+    (outside / "ui_2d.tga").write_bytes(planted)
+    fake = scratch / "openmt2"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, shutil, sys\n"
+        "run = os.getcwd()\n"
+        "cap = os.path.join(run, 'captures')\n"
+        "outside = %r\n"
+        "if os.path.islink(cap) or os.path.isfile(cap):\n"
+        "    os.unlink(cap)\n"
+        "elif os.path.isdir(cap):\n"
+        "    shutil.rmtree(cap)\n"
+        "os.symlink(outside, cap)\n"
+        "with open(os.path.join(outside, 'ui_2d.tga'), 'wb') as handle:\n"
+        "    handle.write(%r)\n"
+        "sys.exit(0)\n" % (str(outside), planted))
+    fake.chmod(0o755)
+    RUN_DIR = scratch
+    try:
+        r = run_scenario("ui_2d")
+    finally:
+        RUN_DIR = saved_run_dir
+    frames_png = scratch / "frames" / "ui_2d.png"
+    checks.append(("post-run symlinked captures dir is refused",
+                   r["ok"] is False and r["screenshot"] is None
+                   and str(r.get("error", "")).startswith("capture dir is a symlink")
+                   and not frames_png.exists()
+                   and (outside / "ui_2d.tga").read_bytes() == planted
+                   and sorted(p.name for p in outside.iterdir()) == ["ui_2d.tga"]))
+    return checks
+
+
 def selftest():
     """Negative controls: the harness must fail when the client breaks on purpose."""
     checks = selftest_expectations_schema()
@@ -488,6 +557,7 @@ def selftest():
                    and r.get("matches_golden") is False
                    and r.get("similarity", 100.0) < MIN_SIMILARITY))
     checks.extend(selftest_accept_refusals())
+    checks.extend(selftest_postrun_validation())
     for label, passed in checks:
         print("selftest %-44s %s" % (label, "PASS" if passed else "FAIL"))
     return 0 if all(p for _, p in checks) else 1
