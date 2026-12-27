@@ -8,17 +8,29 @@
 # Outer mode (host): builds the local derived image openmt2-devkit-headless:local
 # from ci/devkit-headless.Dockerfile if it is missing (never pushed), then runs
 # this same script inside the container (E06_HEADLESS_INNER=1) as the host
-# uid:gid with ~/openmt2 mounted at /home/okazakee/openmt2. Container flags:
+# uid:gid. Container isolation and filesystem contract:
 #   --user $(id -u):$(id -g)   files stay owned by the host user (no root leftovers)
-#   -v ~/openmt2:/home/okazakee/openmt2  HOME=/home/okazakee (ROOT=~/openmt2)
-#   --tmpfs /tmp               private /tmp for the X11 socket (mode 1777)
 #   --network none             the isolation boundary: the container has only `lo`
 #   (default docker seccomp profile; seccomp=unconfined is NOT used)
+#   --read-only                read-only root filesystem
+#   -v ROOT:CROOT:ro           the workspace is mounted read-only
+#   rw leaves only:            the run dir, the artifact dir (when --artifacts
+#                              is given) and the private /tmp tmpfs (1777);
+#                              they are mounted explicitly, also when they live
+#                              under ROOT (nested bind over the ro workspace)
+#   HOME=/tmp/e06-home         writable HOME/XDG/cache live in the tmpfs
+#   PYTHONDONTWRITEBYTECODE=1  no .pyc writes next to the read-only pack
 #   --entrypoint bash          skip the devkit build entrypoint
+# Host paths are canonicalized (symlinks resolved) before mapping; broad roots
+# (/ /home /tmp $HOME $ROOT ...), paths overlapping a read-only tree (builds,
+# projects, harness, pack, goldens, stdlib, runtime) and overlapping run/artifact
+# aliases are refused with exit 2 before docker runs.
 # Inside the container `unshare -rn` is not permitted under the default seccomp
 # profile and is not needed: headless mode passes --no-unshare to e06_ci.sh and
 # the offline claim rests on --network none, proved by ci/isolation_probe.py
-# (only lo, DNS/UDP/TCP fail, no listener, X socket on the private tmpfs).
+# (only lo, DNS/UDP/TCP fail, no listener, X socket on the private tmpfs);
+# ci/ro_probe.py proves EROFS on the read-only trees and write access to the
+# rw leaves before any test starts. Both probes fail the run with exit 2.
 # Only the container this script creates (unique name) is ever removed.
 #
 # Inner mode (inside the container):
@@ -31,24 +43,24 @@
 #       gles LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
 #   - starts its own Xvfb (:99, 1024x768x24, -nolisten tcp -ac), exports
 #     DISPLAY and unsets WAYLAND_DISPLAY, so SDL uses the x11 video driver with
-#     the client's normal initialisation (no client code change)
-#   - runs ci/e06_ci.sh --label <label> [options] (selftest + 9 scenarios, offline)
-#   - stops Xvfb and waits; if --artifacts DIR was given, adds xvfb.log and a
-#     "--- headless ---" block to env.txt and refreshes SHA256SUMS
+#     the client's normal initialisation (no client code change). `-ac` is
+#     container-only: it is never copied to a host display launcher.
+#   - runs ci/isolation_probe.py and ci/ro_probe.py (fail closed, exit 2)
+#   - runs ci/e06_ci.sh --label <label> --no-unshare [options] (selftest + 9
+#     scenarios)
+#   - stops Xvfb and waits; writes <run_dir>/headless_meta.txt and, if
+#     --artifacts DIR was given, adds xvfb.log and the "--- headless ---" block
+#     to env.txt and refreshes SHA256SUMS
 #   - default stdlib inside the container: /usr/local/lib/python2.7 (satisfies
 #     CheckPythonLibraryFilenames; override with E06_STDLIB)
 #
 # Env knobs: E06_HEADLESS_IMAGE (default openmt2-devkit-headless:local),
 #            E06_XVFB_DISPLAY (:99), E06_XVFB_SCREEN (1024x768x24),
 #            E06_STDLIB, E06_RUN_DIR, E06_BUILD, E06_GOLDEN_DIR, E06_TIMEOUT,
-#            E06_HARNESS, OPENMT2_ROOT.
+#            E06_HARNESS, E06_RUNTIME, OPENMT2_ROOT.
 # CTest / caller overrides (E06_BUILD, E06_RUN_DIR, E06_GOLDEN_DIR, E06_STDLIB,
-# E06_TIMEOUT, E06_HARNESS) are forwarded into the container. Paths inside
-# ~/openmt2 keep the same absolute path in the container (mounted there); paths
-# outside it are bind-mounted at the same path (read-only for build/goldens/
-# stdlib, read-write for the run dir) so E06_BUILD/E06_RUN_DIR/etc. work the
-# same headless as on the host. E06_BUILD overrides the per-label default
-# binary, E06_RUN_DIR the run dir. (For CTest: cmake -DE06_TESTROOM_HEADLESS=ON
+# E06_TIMEOUT, E06_HARNESS, E06_RUNTIME) are forwarded into the container with
+# their paths mapped. (For CTest: cmake -DE06_TESTROOM_HEADLESS=ON
 # -DE06_TESTROOM_HARNESS=<harness>; E06_TESTROOM_* become these variables.)
 set -uo pipefail
 
@@ -60,6 +72,16 @@ usage: e06_ci_headless.sh <gl|vk|gles> [e06_ci.sh options...]
   e.g. e06_ci_headless.sh vk --artifacts <dir>
        e06_ci_headless.sh gl --run-only --scenarios "clear ui_2d"
 EOF
+}
+
+die() { echo "e06_ci_headless: $*" >&2; exit 2; }
+canon() { realpath -m -- "$1"; }
+# is_inside child parent: true when child == parent or child is under parent
+is_inside() {
+  local c=$1 p=$2
+  [ "$c" = "$p" ] && return 0
+  case "$c" in "$p"/*) return 0 ;; esac
+  return 1
 }
 
 label=${1:-}
@@ -74,11 +96,92 @@ shift
 
 # ---- outer mode: host -> docker -------------------------------------------
 if [ "${E06_HEADLESS_INNER:-}" != 1 ]; then
-  ROOT=${OPENMT2_ROOT:-$HOME/openmt2}
+  ROOT=$(canon "${OPENMT2_ROOT:-$HOME/openmt2}")
   IMAGE=${E06_HEADLESS_IMAGE:-openmt2-devkit-headless:local}
   DOCKERFILE=$CI_DIR/devkit-headless.Dockerfile
-  command -v docker >/dev/null 2>&1 || { echo "e06_ci_headless: docker not found" >&2; exit 2; }
-  [ -d "$ROOT/projects/e06-testroom" ] || { echo "e06_ci_headless: openmt2 workspace not found at $ROOT" >&2; exit 2; }
+  command -v docker >/dev/null 2>&1 || die "docker not found"
+  [ -d "$ROOT/projects/e06-testroom" ] || die "openmt2 workspace not found at $ROOT"
+
+  # make a relative --artifacts path absolute on the host (the container cwd
+  # is the mounted workspace, not the caller's directory)
+  args=("$@")
+  ART=
+  for ((i=0; i<${#args[@]}; i++)); do
+    if [ "${args[$i]}" = "--artifacts" ] && [ $((i+1)) -lt ${#args[@]} ]; then
+      a=${args[$((i+1))]}
+      case "$a" in /*) ;; *) args[$((i+1))]=$(realpath -m -- "$a") ;; esac
+      ART=${args[$((i+1))]}
+    fi
+  done
+
+  CROOT=/home/okazakee/openmt2
+  HARNESS=$(canon "${E06_HARNESS:-$ROOT/projects/e06-testroom}")
+  RUNTIME=$(canon "${E06_RUNTIME:-$ROOT/builds/devkit-dist/runtime}")
+  GOLDEN_DIR=$(canon "${E06_GOLDEN_DIR:-$ROOT/test-results/e06-golden}")
+  # E06_STDLIB defaults to the in-image CPython 2.7 stdlib; a host path is only
+  # mounted when the caller explicitly set E06_STDLIB (it must exist on the
+  # host).  Never forward the image-internal default as a host bind: the host
+  # does not have it and Docker would create an empty directory over it.
+  STDLIB=${E06_STDLIB:-}
+  if [ -n "$STDLIB" ]; then
+    STDLIB=$(canon "$STDLIB")
+    [ -e "$STDLIB" ] || die "E06_STDLIB=$STDLIB does not exist on the host"
+  fi
+  [ -d "$HARNESS" ] || die "harness not found: $HARNESS (set E06_HARNESS)"
+  [ -d "$RUNTIME" ] || die "runtime libs not found: $RUNTIME (set E06_RUNTIME)"
+  [ -d "$GOLDEN_DIR" ] || die "golden dir not found: $GOLDEN_DIR (set E06_GOLDEN_DIR)"
+  case "$label" in
+    gl)   def_build=$ROOT/builds/client-dotnet-scripting/openmt2
+          def_run=$ROOT/test-results/e06-m4-gl-headless ;;
+    vk)   def_build=$ROOT/builds/client-vk/openmt2
+          def_run=$ROOT/test-results/e06-m4-vk-headless ;;
+    gles) def_build=$ROOT/builds/client-gles/openmt2
+          def_run=$ROOT/test-results/e06-m4-gles-headless ;;
+  esac
+  BUILD=$(canon "${E06_BUILD:-$def_build}")
+  RUN_DIR=$(canon "${E06_RUN_DIR:-$def_run}")
+
+  # Read-only trees that must never be exposed through a writable leaf.
+  PROTECTED=("$ROOT/builds" "$ROOT/projects" "$ROOT/forks" "$ROOT/worktrees" "$ROOT/upstream"
+             "$ROOT/src" "$HARNESS" "$HARNESS/pack" "$GOLDEN_DIR" "$(dirname "$BUILD")" "$RUNTIME")
+  [ -n "$STDLIB" ] && PROTECTED+=("$STDLIB")
+  FORBIDDEN=(/ /bin /sbin /boot /dev /etc /home /lib /lib64 /proc /root /run /sys /tmp /usr /var
+             "$HOME" "$ROOT")
+
+  # validate_writable PATH NAME: canonicalize and refuse broad roots, any
+  # overlap (equal, ancestor or descendant) with a protected read-only tree.
+  validate_writable() {
+    local path=$1 name=$2 w p b
+    w=$(canon "$path")
+    for b in "${FORBIDDEN[@]}"; do
+      [ "$w" = "$b" ] && die "$name: refusing broad or protected root: $w"
+    done
+    for p in "${PROTECTED[@]}"; do
+      [ -n "$p" ] || continue
+      if is_inside "$w" "$p" || is_inside "$p" "$w"; then
+        die "$name: refusing $w (overlaps read-only tree $p)"
+      fi
+    done
+    printf '%s\n' "$w"
+  }
+
+  RUN_DIR=$(validate_writable "$RUN_DIR" E06_RUN_DIR) || exit 2
+  if [ -n "$ART" ]; then
+    ART=$(validate_writable "$ART" --artifacts) || exit 2
+    if is_inside "$RUN_DIR" "$ART" || is_inside "$ART" "$RUN_DIR"; then
+      die "refusing overlapping output aliases: run dir $RUN_DIR and artifacts $ART"
+    fi
+  fi
+  # a stdlib inside a writable leaf could be rewritten by the workload
+  if [ -n "$STDLIB" ]; then
+    for w in "$RUN_DIR" "$ART"; do
+      [ -n "$w" ] || continue
+      if is_inside "$STDLIB" "$w"; then
+        die "E06_STDLIB=$STDLIB is inside the writable leaf $w; move it out or protect it separately"
+      fi
+    done
+  fi
+
   if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
     echo "e06_ci_headless: building $IMAGE from $DOCKERFILE"
     docker build -f "$DOCKERFILE" -t "$IMAGE" "$CI_DIR" || exit 2
@@ -88,18 +191,9 @@ if [ "${E06_HEADLESS_INNER:-}" != 1 ]; then
   trap cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  # make a relative --artifacts path absolute on the host (the container cwd
-  # is the mounted workspace, not the caller's directory)
-  args=("$@")
-  for ((i=0; i<${#args[@]}; i++)); do
-    if [ "${args[$i]}" = "--artifacts" ] && [ $((i+1)) -lt ${#args[@]} ]; then
-      a=${args[$((i+1))]}
-      case "$a" in /*) ;; *) args[$((i+1))]=$(realpath -m "$a") ;; esac
-    fi
-  done
-  CROOT=/home/okazakee/openmt2
-  # Map a host path under ROOT to the same path inside the container (the
-  # workspace is mounted at $CROOT; with HOME=/home/okazakee this is identity).
+
+  # map_path: host path under ROOT -> the same path inside the container
+  # (chrooted at CROOT); any other host path is mounted at the same path.
   map_path() {
     local p=$1
     case "$p" in
@@ -108,64 +202,93 @@ if [ "${E06_HEADLESS_INNER:-}" != 1 ]; then
       *) printf '%s\n' "$p" ;;
     esac
   }
+
+  export E06_HARNESS="$HARNESS" E06_GOLDEN_DIR="$GOLDEN_DIR" \
+         E06_RUNTIME="$RUNTIME" E06_BUILD="$BUILD" E06_RUN_DIR="$RUN_DIR"
+  if [ -n "$STDLIB" ]; then export E06_STDLIB="$STDLIB"; else unset E06_STDLIB; fi
   env_args=()
-  mount_args=()
+  # the workspace is read-only; only the explicit rw leaves are writable
+  mount_args=(-v "$ROOT:$CROOT:ro")
   # forward_path_env VAR kind(dir|file) mode(ro|rw): pass VAR into the container
-  # with its path mapped; bind-mount it at the same path when it lives outside
-  # the workspace mount. This is what makes CTest's E06_BUILD / E06_RUN_DIR /
-  # E06_GOLDEN_DIR / E06_STDLIB / E06_TIMEOUT effective headless.
+  # with its path mapped; mount it when it is not already covered by the
+  # read-only workspace. rw leaves are ALWAYS mounted explicitly (a nested rw
+  # bind over the ro workspace), also when they live under ROOT.
   forward_path_env() {
     local var=$1 kind=$2 mode=$3 host cpath cdir
     host=${!var:-}
     [ -n "$host" ] || return 0
+    host=$(canon "$host")
     cpath=$(map_path "$host")
-    case "$cpath" in
-      "$CROOT"|"$CROOT"/*) ;;
-      *)
-        if [ "$kind" = file ]; then
-          cdir=$(dirname "$host")
-          [ -d "$cdir" ] && mount_args+=(-v "$cdir:$cdir:$mode")
-        else
-          if [ "$mode" = rw ]; then mkdir -p "$host"; fi
-          mount_args+=(-v "$host:$host:$mode")
-        fi
-        ;;
-    esac
+    if [ "$mode" = rw ]; then
+      if [ "$kind" = dir ]; then mkdir -p -- "$host" || die "cannot create $host"; fi
+      mount_args+=(-v "$host:$cpath:rw")
+    else
+      case "$cpath" in
+        "$CROOT"|"$CROOT"/*) ;;   # covered by the read-only workspace mount
+        *)
+          if [ "$kind" = file ]; then
+            cdir=$(dirname "$host")
+            [ -d "$cdir" ] && mount_args+=(-v "$cdir:$cdir:ro")
+          else
+            mount_args+=(-v "$host:$cpath:ro")
+          fi
+          ;;
+      esac
+    fi
     env_args+=(-e "$var=$cpath")
   }
+  forward_path_env E06_HARNESS dir ro
+  forward_path_env E06_GOLDEN_DIR dir ro
+  if [ -n "$STDLIB" ]; then forward_path_env E06_STDLIB dir ro; fi
+  forward_path_env E06_RUNTIME dir ro
   forward_path_env E06_BUILD file ro
   forward_path_env E06_RUN_DIR dir rw
-  forward_path_env E06_GOLDEN_DIR dir ro
-  forward_path_env E06_STDLIB dir ro
-  forward_path_env E06_HARNESS dir ro
   if [ -n "${E06_TIMEOUT:-}" ]; then env_args+=(-e "E06_TIMEOUT=$E06_TIMEOUT"); fi
+
+  # artifact dir: mapped path on argv + explicit rw mount (also under ROOT)
+  if [ -n "$ART" ]; then
+    ART_C=$(map_path "$ART")
+    mkdir -p -- "$ART" || die "cannot create artifact dir $ART"
+    mount_args+=(-v "$ART:$ART_C:rw")
+    for ((i=0; i<${#args[@]}; i++)); do
+      if [ "${args[$i]}" = "--artifacts" ] && [ $((i+1)) -lt ${#args[@]} ]; then
+        args[$((i+1))]=$ART_C
+      fi
+    done
+  fi
+
+  CHARNESS=$(map_path "$HARNESS")
   docker run --rm --name "$cname" \
     --user "$(id -u):$(id -g)" \
     --network none \
+    --read-only \
     --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777 \
-    -v "$ROOT:$CROOT" \
     "${mount_args[@]}" \
     -w "$CROOT" \
-    -e HOME=/home/okazakee \
+    -e HOME=/tmp/e06-home \
+    -e XDG_CACHE_HOME=/tmp/e06-cache \
+    -e PYTHONDONTWRITEBYTECODE=1 \
     -e OPENMT2_ROOT="$CROOT" \
     -e E06_HEADLESS_INNER=1 \
     -e E06_HEADLESS_IMAGE="$IMAGE" \
     "${env_args[@]}" \
     --entrypoint bash \
     "$IMAGE" \
-    "$CROOT/projects/e06-testroom/ci/e06_ci_headless.sh" "$label" "${args[@]}"
+    "$CHARNESS/ci/e06_ci_headless.sh" "$label" "${args[@]}"
   exit $?
 fi
 
 # ---- inner mode: inside the headless devkit container ---------------------
-# E06_BUILD / E06_RUN_DIR / E06_GOLDEN_DIR / E06_STDLIB / E06_TIMEOUT may come
-# from the outer mode (host overrides, e.g. CTest); only unset values default.
+# E06_BUILD / E06_RUN_DIR / E06_GOLDEN_DIR / E06_STDLIB / E06_TIMEOUT /
+# E06_HARNESS / E06_RUNTIME come from the outer mode (already mapped); only
+# unset values default, so a manual in-container run still works.
 ROOT=${OPENMT2_ROOT:-$HOME/openmt2}
 export OPENMT2_ROOT="$ROOT"
 export E06_HARNESS="${E06_HARNESS:-$ROOT/projects/e06-testroom}"
 export E06_GOLDEN_DIR="${E06_GOLDEN_DIR:-$ROOT/test-results/e06-golden}"
 export E06_STDLIB="${E06_STDLIB:-/usr/local/lib/python2.7}"
-HARNESS_CI="$ROOT/projects/e06-testroom/ci"
+export E06_RUNTIME="${E06_RUNTIME:-$ROOT/builds/devkit-dist/runtime}"
+HARNESS_CI="$E06_HARNESS/ci"
 
 case "$label" in
   gl)
@@ -186,12 +309,15 @@ case "$label" in
     ;;
 esac
 
-# Xvfb: own display, local socket only (no TCP listener), access control off
+# HOME/XDG/cache live in the private tmpfs (the workspace and rootfs are ro)
+mkdir -p "$HOME" "${XDG_CACHE_HOME:-/tmp/e06-cache}" "$E06_RUN_DIR" 2>/dev/null || true
+
+# Xvfb: own display, local socket only (no TCP listener), access control off.
+# The socket is on the container's private /tmp tmpfs; -ac is never used on a
+# host display (see README).
 DISPLAY_NUM=${E06_XVFB_DISPLAY:-:99}
 SCREEN=${E06_XVFB_SCREEN:-1024x768x24}
-mkdir -p "$E06_RUN_DIR"
 XVFB_LOG="$E06_RUN_DIR/xvfb.log"
-# the socket dir is normally created by root; create it as the container user
 mkdir -p /tmp/.X11-unix 2>/dev/null || true
 Xvfb "$DISPLAY_NUM" -screen 0 "$SCREEN" -nolisten tcp -ac >"$XVFB_LOG" 2>&1 &
 XVFB_PID=$!
@@ -245,13 +371,31 @@ else
   exit 2
 fi
 
-# capture optional --artifacts DIR so headless metadata is added afterwards
+# capture optional --artifacts DIR so the ro probe can test it and the
+# headless metadata is added afterwards
 ART=
 prev=
 for a in "$@"; do
   if [ "$prev" = "--artifacts" ]; then ART=$a; fi
   prev=$a
 done
+if [ -n "$ART" ]; then mkdir -p "$ART" 2>/dev/null || true; fi
+
+# read-only proof (P2): every read-only tree must refuse a write with EROFS and
+# every writable leaf must accept one; fail closed before any test runs.
+ro_args=(--ro "workspace=$ROOT" --ro "harness=$E06_HARNESS" --ro "pack=$E06_HARNESS/pack"
+         --ro "goldens=$E06_GOLDEN_DIR" --ro "build=$E06_BUILD" --ro "runtime=$E06_RUNTIME"
+         --ro "stdlib=$E06_STDLIB" --ro "rootfs_etc=/etc" --ro "rootfs_usr=/usr/lib")
+rw_args=(--rw "run_dir=$E06_RUN_DIR" --rw "home=$HOME" --rw tmp=/tmp)
+if [ -n "$ART" ]; then rw_args+=(--rw "artifacts=$ART"); fi
+RO_LINE=
+if ro_out=$(python3 "$CI_DIR/ro_probe.py" "${ro_args[@]}" "${rw_args[@]}" 2>&1); then
+  RO_LINE=$ro_out
+else
+  echo "e06_ci_headless: read-only proof failed - refusing to run" >&2
+  echo "$ro_out" >&2
+  exit 2
+fi
 
 echo "== e06_ci_headless label=$label display=$DISPLAY xvfb_pid=$XVFB_PID offline=$offline_mode"
 bash "$HARNESS_CI/e06_ci.sh" --label "$label" "${offline_args[@]}" "$@"
@@ -264,8 +408,10 @@ meta_block() {
   echo "headless_video: DISPLAY=$DISPLAY WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-<unset>} SDL_VIDEODRIVER=${SDL_VIDEODRIVER:-<unset>}"
   echo "headless_offline: $offline_mode"
   echo "headless_seccomp: docker default profile (seccomp=unconfined not used)"
+  echo "headless_rootfs: read-only rootfs, workspace :ro, rw leaves: run dir + artifacts + /tmp"
   echo "container_net_interfaces: $(ls /sys/class/net 2>/dev/null | tr '\n' ' ')"
   echo "$ISOLATION_LINE"
+  echo "$RO_LINE"
   echo "container_os: $(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-unknown}")"
   echo "container_hostname: $(cat /etc/hostname 2>/dev/null)"
   echo "container_vulkan_icds: $(ls /usr/share/vulkan/icd.d 2>/dev/null | tr '\n' ' ')"

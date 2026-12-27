@@ -98,10 +98,19 @@ Per backend label the wrapper maps to the canonical build and its own run dir
 `VK_LOADER_DRIVERS_SELECT=lvp_icd*` lavapipe + `VK_LAYER_KHRONOS_validation`;
 `gles`: `LIBGL_ALWAYS_SOFTWARE=1` `GALLIUM_DRIVER=llvmpipe`), then runs
 `ci/e06_ci.sh --label <label>` (selftest + the nine scenarios) inside the
-container. The container runs as the host uid:gid with `~/openmt2` mounted at
+container. The container runs as the host uid:gid with `~/openmt2` mounted **read-only** at
 `/home/okazakee/openmt2` (no root-owned leftovers) and `--network none`; the
 isolation boundary is that empty network namespace under Docker's **default**
-seccomp profile (`seccomp=unconfined` is not used). Headless mode passes
+seccomp profile (`seccomp=unconfined` is not used). The container root
+filesystem is read-only (`--read-only`); the only writable paths are the run
+dir, the artifact dir (when `--artifacts` is given) and the private `/tmp`
+tmpfs. `HOME`, `XDG_CACHE_HOME` and config writes go to the tmpfs and
+`PYTHONDONTWRITEBYTECODE=1` keeps the pack free of `.pyc`. Builds, pack,
+harness, runtime, stdlib and goldens stay read-only through every alias;
+`ci/ro_probe.py` proves EROFS on each of them and write access to the leaves
+before any test runs. Host paths are canonicalized, and broad roots (`/`,
+`/home`, `/tmp`, `$HOME`, `$ROOT`), paths overlapping a read-only tree and
+overlapping run/artifact aliases are refused with exit 2. Headless mode passes
 `--no-unshare` to `e06_ci.sh` and proves the boundary with
 `ci/isolation_probe.py` before any test runs: the container must have only
 `lo`, DNS/UDP/TCP to the outside must fail, no TCP listener (or port below

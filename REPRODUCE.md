@@ -158,16 +158,24 @@ done
 ```
 
 `ci/e06_ci_headless.sh` runs `docker run --rm --user $(id -u):$(id -g)
---network none --tmpfs /tmp -v "$ROOT:/home/okazakee/openmt2"` under Docker's
-default seccomp profile, starts `Xvfb :99 -screen 0 1024x768x24 -nolisten tcp
--ac` (container tmpfs only), sets `DISPLAY=:99`, unsets `WAYLAND_DISPLAY`,
-runs `ci/isolation_probe.py` (the boundary proof: only `lo`, DNS/UDP/TCP to
-the outside fail, no listener, X socket on the private tmpfs) and then runs
+--network none --read-only --tmpfs /tmp -v "$ROOT:/home/okazakee/openmt2:ro"`
+plus explicit read-write bind mounts for the run dir and the artifact dir only,
+under Docker's default seccomp profile. It canonicalizes the host paths and
+refuses broad roots, paths overlapping a read-only tree (builds, pack, harness,
+runtime, stdlib, goldens) and overlapping run/artifact aliases with exit 2. It
+starts `Xvfb :99 -screen 0 1024x768x24 -nolisten tcp -ac` (container tmpfs
+only), sets `DISPLAY=:99`, unsets `WAYLAND_DISPLAY`, runs
+`ci/isolation_probe.py` (the boundary proof: only `lo`, DNS/UDP/TCP to the
+outside fail, no listener, X socket on the private tmpfs) and `ci/ro_probe.py`
+(EROFS on workspace, harness, pack, goldens, build, runtime, stdlib, `/etc`,
+`/usr/lib`; writable run dir, HOME, `/tmp`, artifacts), then runs
 `ci/e06_ci.sh --no-unshare` (selftest + nine scenarios; no `unshare -rn`
-inside the container, no `seccomp=unconfined`). The client C++ is unchanged:
-SDL initialises normally against the X server. The mount target
-`/home/okazakee/openmt2` is internal to the container; the host path comes from
-`OPENMT2_ROOT`. Expected end of each log: `e06_ci: OK label=<label>`.
+inside the container, no `seccomp=unconfined`). `HOME`, `XDG_CACHE_HOME` and
+config writes live in the tmpfs and `PYTHONDONTWRITEBYTECODE=1` is set. The
+client C++ is unchanged: SDL initialises normally against the X server. The
+mount target `/home/okazakee/openmt2` is internal to the container; the host
+path comes from `OPENMT2_ROOT`. Expected end of each log:
+`e06_ci: OK label=<label>`.
 
 Expected similarities (golden tolerance 2 per channel, minimum similarity
 99.5 %, exact pixel samples ±1 LSB):

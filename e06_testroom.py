@@ -19,7 +19,7 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path.home() / "openmt2"
+ROOT = Path(os.environ.get("OPENMT2_ROOT") or (Path.home() / "openmt2"))
 RUN_DIR = Path(os.environ.get("E06_RUN_DIR", ROOT / "test-results" / "e06-run"))
 GOLDEN_DIR = Path(os.environ.get("E06_GOLDEN_DIR", ROOT / "test-results" / "e06-golden"))
 BUILD = Path(os.environ.get("E06_BUILD", ROOT / "builds" / "client-dotnet-scripting" / "openmt2"))
