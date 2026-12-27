@@ -167,6 +167,11 @@ for label in gl vk gles; do
 done
 ```
 
+With the E07 tuple the default selection is 13 scenarios and the defaults above
+are the E06 ones: those three commands then need the `E06_BUILD`,
+`E06_RUN_DIR` and `E06_GOLDEN_DIR` overrides shown in §8, otherwise the
+preflight aborts with `no golden for 'c3_move'`.
+
 `env.txt` records the derived image ID, recipe key, base digest, snapshot date,
 the pinned-package inventory hash and mismatch count, renderer/tool versions
 (Mesa, Xvfb, Vulkan loader/validation, SDL, FreeType, Pillow, Python), effective
@@ -325,12 +330,48 @@ python3 tools/make_actor_gr2.py --check    # byte-for-byte comparison
 ```
 
 The four automated scenarios run in the normal CI selection (13 scenarios per
-backend; driver inside the pinned headless image with a private Xvfb):
+backend; driver inside the pinned headless image with a private Xvfb). The
+wrapper defaults are still the E06 ones (`SCENARIOS` of
+`ci/e06_ci.sh`, `builds/client-{dotnet-scripting,vk,gles}` and
+`test-results/e06-golden` with the nine E06 PNGs), and the canonical E06
+binaries have no `grpThing.GetPosition/GetRotation`, so the 13-scenario
+selection **requires** the overrides below: `E06_BUILD` (an E07 build),
+`E06_RUN_DIR` and `E06_GOLDEN_DIR=<harness>/goldens` (all 13 goldens).
+Without `E06_GOLDEN_DIR` the run aborts in preflight with
+`no golden for 'c3_move'`; without `E06_BUILD` the c3 scenarios fail the
+`actor_transform_getter` assertion.
 
 ```bash
-# all 13 scenarios on one backend through the headless CI wrapper
-OPENMT2_ROOT="$ROOT" bash ci/e06_ci_headless.sh gl --artifacts "$ART"
-# or just the 3C suite (driver wrapper: <gl|vk|gles> <harness> <run_dir> [args])
+# all 13 scenarios (9 E06 + 4 c3) on each backend: 39/39.
+# On the build host the E07 harness is the worktree, e.g.
+#   HARNESS="$ROOT/worktrees/e07-testroom"; on a fresh clone leave it unset.
+ROOT="${OPENMT2_ROOT:-$HOME/openmt2}"
+HARNESS="${HARNESS:-$ROOT/projects/e06-testroom}"
+ART="${ART:-$ROOT/test-results/e07-artifacts}"
+FAIL=0
+for label in gl vk gles; do
+  OPENMT2_ROOT="$ROOT" E06_HARNESS="$HARNESS" \
+    E06_BUILD="$ROOT/builds/e07-$label/openmt2" \
+    E06_RUN_DIR="$ROOT/test-results/e07-$label" \
+    E06_GOLDEN_DIR="$HARNESS/goldens" \
+    bash "$HARNESS/ci/e06_ci_headless.sh" "$label" \
+      --artifacts "$ART/$label" || FAIL=1
+done
+[ "$FAIL" = 0 ] && echo "39/39 OK" || { echo "FAILED: see $ART/*/driver.log"; false; }
+# expected: 13/13 per backend (39/39), each log ends with
+# "e06_ci: OK label=<label>"; the bundle carries state/<scenario>.json
+# (the D6 trace) next to frames/ and logs/
+```
+
+The same 13 names also run through the plain `ci/e06_ci.sh` from a real display
+session, with the same three overrides (`E06_BUILD`, `E06_RUN_DIR`,
+`E06_GOLDEN_DIR`).
+
+The 3C suite alone and its negative controls (driver wrapper:
+`<gl|vk|gles> <harness> <run_dir> [args]`; the `<evidence>` scripts are the
+ones recorded with the gate evidence, not part of this repository):
+
+```bash
 bash <evidence>/scripts/e07b2_c3_xvfb.sh gl "$HARNESS" "$RUN" \
   run c3_move c3_camera c3_anim c3_interactive
 # negative controls (dropped movement event, suppressed actor draw, frozen
@@ -347,5 +388,7 @@ Each c3 run writes `state/<scenario>.json` (the D6 trace) next to
 `captures/<scenario>_*.tga`; the driver converts the captures to PNG, validates
 the trace schema/hash/schedule, replays the committed sequence through its own
 kinematic model, evaluates the named checkpoints and the image checks, and
-writes `<run_dir>/result.json`.
+writes `<run_dir>/result.json`. `--artifacts DIR` copies `state/` into the
+bundle next to `frames/` and `logs/`, so the traces are covered by the bundle
+`SHA256SUMS` and can be re-validated without the build host.
 
