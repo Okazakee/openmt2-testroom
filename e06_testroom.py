@@ -974,16 +974,21 @@ C3_IMAGES = {
     },
     "c3_anim": {
         "golden_capture": "move_mid2",
+        # E07-RF2: each capture also probes one flat pixel inside the lit actor
+        # quad (interior of a tile texel, stable +-1 LSB across GL/VK/GLES).
+        # The colour-class floor alone only counts pixels; the exact probe pins
+        # the lit colour of all three channels, so a single channel that stops
+        # being lit (the RF c3_anim green-channel flake) fails on the capture.
         "captures": {
-            "idle_start": {"samples": [(512, 600, (76, 81, 96))],
+            "idle_start": {"samples": [(512, 600, (76, 81, 96)), (508, 389, (59, 12, 12))],
                            "actor_min_px": 8000, "marker_max_px": 0},
-            "idle_late": {"samples": [(512, 600, (76, 81, 96))],
+            "idle_late": {"samples": [(512, 600, (76, 81, 96)), (508, 390, (12, 19, 62))],
                           "actor_min_px": 8000, "marker_max_px": 0},
-            "move_mid1": {"samples": [(512, 600, (76, 81, 96))],
+            "move_mid1": {"samples": [(512, 600, (76, 81, 96)), (513, 390, (11, 17, 57))],
                           "actor_min_px": 8000, "marker_max_px": 0},
-            "move_mid2": {"samples": [(512, 600, (76, 81, 96))],
+            "move_mid2": {"samples": [(512, 600, (76, 81, 96)), (508, 390, (54, 11, 11))],
                           "actor_min_px": 8000, "marker_max_px": 0},
-            "idle_back": {"samples": [(512, 600, (76, 81, 96))],
+            "idle_back": {"samples": [(512, 600, (76, 81, 96)), (508, 388, (53, 11, 11))],
                           "actor_min_px": 8000, "marker_max_px": 0},
         },
         "relations": [
