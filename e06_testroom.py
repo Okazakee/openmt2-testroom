@@ -2142,7 +2142,8 @@ def main():
                   % (r["scenario"], r["ok"], r["exit_code"],
                      (r.get("trace") or {}).get("valid", "-"), passed, len(cps),
                      img_pass, len(img), r.get("similarity", "-"),
-                     r.get("golden", r.get("note", "pending")),
+                     r.get("golden", "matched" if r.get("matches_golden")
+                             else r.get("note", "pending")),
                      ("cp_failed=" + cps_failed) if cps_failed != "-" else ""))
             continue
         shot = r.get("screenshot") or {}
