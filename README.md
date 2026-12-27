@@ -39,7 +39,7 @@ Environment knobs:
 | Variable | Effect |
 |---|---|
 | `E06_RUN_DIR`, `E06_GOLDEN_DIR`, `E06_BUILD`, `E06_STDLIB`, `E06_TIMEOUT` | driver overrides (per-backend run dirs/goldens, build path, stdlib, timeout) |
-| `OPENMT2_TESTROOM_MUTATE=1` | scenario skips one bar / the motion control / the input dispatch: visual and state regression control |
+| `OPENMT2_TESTROOM_MUTATE=1` | scenario skips one bar / the text draw / the model / the motion control / the input dispatch: visual and state regression control |
 | `OPENMT2_TESTROOM_BREAK=1` | scenario raises inside `OnRender`: callback diagnostics control |
 
 ## Scenarios
@@ -55,8 +55,13 @@ state is asserted before the marker bar is drawn).
 
 Each scenario declares its expected frame content in `EXPECTATIONS` of the
 driver: colour-count bounds, exact pixels at known positions and regions that
-must not stay background. `accept` refuses to write a golden while those
-assertions fail — a golden is never taken from an unvalidated frame.
+must not stay background. Exact pixel samples accept at most
+`SAMPLE_TOLERANCE = 1` per channel (an LSB of blend rounding between the GL
+reference and VK/GLES glyph edges is accepted; a blank/absent draw is far
+outside it). The golden-similarity tolerance (`TOLERANCE = 2`, min similarity
+99.5%), colour-count bounds and region checks are not relaxed. `accept` refuses
+to write a golden while those assertions fail — a golden is never taken from an
+unvalidated frame.
 
 ## Rules
 

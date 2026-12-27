@@ -75,6 +75,9 @@ TEXT = None
 def draw_text():
     if TEXT is None:
         return
+    if os.environ.get("OPENMT2_TESTROOM_MUTATE"):
+        # negative control: a frame without the text must fail the exact sample
+        return
     grpText.Render(TEXT)
 
 

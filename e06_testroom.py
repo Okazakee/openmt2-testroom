@@ -27,6 +27,13 @@ LIB_REAL = Path(os.environ.get("E06_STDLIB", RUN_DIR / "lib_real"))
 TIMEOUT = float(os.environ.get("E06_TIMEOUT", "60"))
 TOLERANCE = 2            # per-channel difference that still counts as equal
 MIN_SIMILARITY = 99.5    # percent of pixels that must match the golden
+# Exact pixel samples (EXPECTATIONS[...]["samples"]) allow this many LSB per
+# channel: backends differ by 1 LSB on glyph-edge texture-modulate/alpha-blend
+# rounding (VK/GLES vs the GL reference), which is not missing content.  A
+# blank or absent draw is orders of magnitude outside it.  Only the sample
+# comparison uses this; TOLERANCE (golden similarity), min_colors/max_colors
+# and the region checks stay strict.
+SAMPLE_TOLERANCE = 1
 
 SCENARIOS = ["clear", "ui_2d", "ui_3d", "camera", "texture", "text", "model", "animation", "input"]
 # Per-scenario expectations checked on the captured frame.  A scenario has to
@@ -125,21 +132,29 @@ def check_expectations(name, png):
     exp = EXPECTATIONS.get(name, {})
     colors = im.getcolors(maxcolors=1 << 24) or []
     problems = []
+    samples = []
     if "min_colors" in exp and len(colors) < exp["min_colors"]:
         problems.append("only %d colour(s), expected >= %d" % (len(colors), exp["min_colors"]))
     if "max_colors" in exp and len(colors) > exp["max_colors"]:
         problems.append("%d colours, expected <= %d" % (len(colors), exp["max_colors"]))
     for x, y, want in exp.get("samples", []):
-        got = im.getpixel((x, y))
-        if got != tuple(want):
-            problems.append("pixel (%d,%d) is %s, expected %s" % (x, y, got, tuple(want)))
+        want = tuple(want)
+        got = tuple(im.getpixel((x, y)))
+        delta = tuple(got[i] - want[i] for i in range(3))
+        max_delta = max(abs(d) for d in delta)
+        ok = max_delta <= SAMPLE_TOLERANCE
+        samples.append({"pixel": [x, y], "expected": list(want), "actual": list(got),
+                        "delta": list(delta), "max_delta": max_delta, "ok": ok})
+        if not ok:
+            problems.append("pixel (%d,%d) is %s, expected %s +/-%d per channel (delta %s)"
+                            % (x, y, got, want, SAMPLE_TOLERANCE, delta))
     for label, (x, y, w, h) in exp.get("regions", {}).items():
         crop = im.crop((x, y, x + w, y + h))
         colours = crop.getcolors(maxcolors=1 << 24) or []
         # a region is blank when every pixel in it is still the clear colour
         if colours and len(colours) == 1 and colours[0][1] == tuple(BG):
             problems.append("region %s is still background" % label)
-    return problems
+    return problems, samples
 
 
 def run_scenario(name, accept=False):
@@ -183,8 +198,9 @@ def run_scenario(name, accept=False):
         colors = Image.open(png).convert("RGB").getcolors(maxcolors=1 << 24) or []
         res["screenshot"] = {"png": str(png), "bytes": shot.stat().st_size,
                              "distinct_colors": len(colors)}
-        problems = check_expectations(name, png)
-        res["assertions"] = {"ok": not problems, "problems": problems}
+        problems, samples = check_expectations(name, png)
+        res["assertions"] = {"ok": not problems, "problems": problems,
+                             "sample_tolerance": SAMPLE_TOLERANCE, "samples": samples}
         golden = GOLDEN_DIR / (name + ".png")
         if accept and problems:
             res["golden"] = "refused: assertions failed"
@@ -240,6 +256,7 @@ def main():
     prepare()
     results = [run_scenario(n, accept=(mode == "accept")) for n in names]
     summary = {"mode": mode, "tolerance": TOLERANCE, "min_similarity": MIN_SIMILARITY,
+               "sample_tolerance": SAMPLE_TOLERANCE,
                "ok": all(r["ok"] for r in results), "results": results}
     (RUN_DIR / "result.json").write_text(json.dumps(summary, indent=1))
     for r in results:
