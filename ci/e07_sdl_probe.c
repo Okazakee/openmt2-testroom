@@ -12,6 +12,7 @@
 #include <SDL.h>
 #include <EGL/egl.h>
 #include <vulkan/vulkan.h>
+#include <SDL_vulkan.h>   /* SDL >= 2.0.16 keeps the Vulkan entry points out of SDL.h */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
