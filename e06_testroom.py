@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""E06 serverless testroom driver (M1-M4).
+
+Runs the real OpenMT2 client (openmt2) against the synthetic testroom pack,
+one scenario per process, each in its own process group with a bounded
+timeout.  Captures the rendered frame, converts it to PNG and compares it
+against the stored golden.
+
+    e06_testroom.py run    [scenario ...]   run + compare (default: all)
+    e06_testroom.py accept [scenario ...]   (re)write the goldens
+
+Results: <run_dir>/result.json  --  frames: <run_dir>/frames/<name>.png
+"""
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path.home() / "openmt2"
+RUN_DIR = Path(os.environ.get("E06_RUN_DIR", ROOT / "test-results" / "e06-run"))
+GOLDEN_DIR = Path(os.environ.get("E06_GOLDEN_DIR", ROOT / "test-results" / "e06-golden"))
+BUILD = Path(os.environ.get("E06_BUILD", ROOT / "builds" / "client-dotnet-scripting" / "openmt2"))
+LIB_REAL = Path(os.environ.get("E06_STDLIB", RUN_DIR / "lib_real"))
+TIMEOUT = float(os.environ.get("E06_TIMEOUT", "60"))
+TOLERANCE = 2            # per-channel difference that still counts as equal
+MIN_SIMILARITY = 99.5    # percent of pixels that must match the golden
+
+SCENARIOS = ["clear", "ui_2d", "ui_3d", "camera", "texture", "text"]
+# Per-scenario expectations checked on the captured frame.  A scenario has to
+# satisfy its own assertions before its output can become a golden: a blank
+# frame or a missing shape must fail, not merely differ from a picture.
+BG = (25, 25, 38)
+EXPECTATIONS = {
+    "clear": {"max_colors": 1, "samples": [(512, 384, BG)]},
+    "ui_2d": {"min_colors": 4,
+              # centres of the three filled bars and a point inside the outline
+              "samples": [(200, 140, (255, 63, 76)), (400, 280, (38, 204, 127)),
+                          (500, 220, (255, 216, 63))],
+              "regions": {"red_bar": (80, 80, 320, 180), "green_bar": (240, 200, 320, 180),
+                          "yellow_bar": (420, 140, 200, 200)}},
+    # 3D: filled quad (orange) + white wireframe box; two camera positions.
+    "ui_3d": {"min_colors": 2,
+              "samples": [(512, 360, (229, 140, 51)), (341, 370, (255, 255, 255))],
+              "regions": {"quad": (340, 250, 300, 250), "box_top_edge": (345, 187, 330, 10)}},
+    "camera": {"min_colors": 2,
+               "samples": [(512, 360, (229, 140, 51)), (297, 360, (255, 255, 255))],
+               "regions": {"quad": (300, 200, 400, 300), "box_top_edge": (300, 136, 420, 10)}},
+    "texture": {"min_colors": 3,
+                # 64x64 checkerboard at (128,128): block (0,0) red, block (1,0) blue
+                "samples": [(132, 132, (200, 40, 40)), (140, 132, (40, 60, 200))],
+                "regions": {"checker": (128, 128, 64, 64)}},
+    "text": {"min_colors": 2,
+             "samples": [(224 + 7, 505, (224, 203, 72))],
+             "regions": {"glyphs": (200, 505, 109, 16)}},
+}
+
+
+def prepare():
+    RUN_DIR.mkdir(parents=True, exist_ok=True)
+    (RUN_DIR / "frames").mkdir(exist_ok=True)
+    (RUN_DIR / "logs").mkdir(exist_ok=True)
+    if not LIB_REAL.exists():
+        sys.exit("missing CPython 2.7 stdlib at %s (E06_STDLIB)" % LIB_REAL)
+    for name, target in (("openmt2", BUILD), ("pack", ROOT / "projects" / "e06-testroom" / "pack"),
+                         ("runtime", ROOT / "builds" / "devkit-dist" / "runtime")):
+        link = RUN_DIR / name
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(target)
+    lib = RUN_DIR / "lib"
+    if lib.is_symlink() or lib.exists():
+        lib.unlink()
+    lib.symlink_to(LIB_REAL)
+
+
+def similarity(a_path, b_path):
+    from PIL import Image, ImageChops
+    a = Image.open(a_path).convert("RGB")
+    b = Image.open(b_path).convert("RGB")
+    if a.size != b.size:
+        return 0.0, {"size_mismatch": [list(a.size), list(b.size)]}
+    diff = ImageChops.difference(a, b)
+    r, g, bl = diff.split()
+    worst = ImageChops.lighter(ImageChops.lighter(r, g), bl)
+    hist = worst.histogram()
+    total = a.size[0] * a.size[1]
+    differing = sum(hist[TOLERANCE + 1:])
+    return 100.0 * (total - differing) / total, {"differing_pixels": differing, "total_pixels": total}
+
+
+def check_expectations(name, png):
+    """Assert the rendered content, not just similarity to a stored picture."""
+    from PIL import Image
+    im = Image.open(png).convert("RGB")
+    exp = EXPECTATIONS.get(name, {})
+    colors = im.getcolors(maxcolors=1 << 24) or []
+    problems = []
+    if "min_colors" in exp and len(colors) < exp["min_colors"]:
+        problems.append("only %d colour(s), expected >= %d" % (len(colors), exp["min_colors"]))
+    if "max_colors" in exp and len(colors) > exp["max_colors"]:
+        problems.append("%d colours, expected <= %d" % (len(colors), exp["max_colors"]))
+    for x, y, want in exp.get("samples", []):
+        got = im.getpixel((x, y))
+        if got != tuple(want):
+            problems.append("pixel (%d,%d) is %s, expected %s" % (x, y, got, tuple(want)))
+    for label, (x, y, w, h) in exp.get("regions", {}).items():
+        crop = im.crop((x, y, x + w, y + h))
+        colours = crop.getcolors(maxcolors=1 << 24) or []
+        # a region is blank when every pixel in it is still the clear colour
+        if colours and len(colours) == 1 and colours[0][1] == tuple(BG):
+            problems.append("region %s is still background" % label)
+    return problems
+
+
+def run_scenario(name, accept=False):
+    from PIL import Image
+    shot = RUN_DIR / (name + ".tga")
+    if shot.exists():
+        shot.unlink()
+    log = RUN_DIR / "logs" / (name + ".log")
+    env = dict(os.environ)
+    env.update({
+        "LD_LIBRARY_PATH": str(RUN_DIR / "runtime"),
+        "OPENMT2_TESTROOM": "1",
+        "OPENMT2_PYTHON_STDLIB": str(LIB_REAL),
+        "OPENMT2_TESTROOM_SCENARIO": name,
+        "OPENMT2_TESTROOM_SHOT": str(shot),
+    })
+    started = time.time()
+    timed_out = False
+    with open(log, "wb") as out:
+        proc = subprocess.Popen(["./openmt2"], cwd=str(RUN_DIR), env=env, stdout=out, stderr=out,
+                                start_new_session=True)
+        try:
+            proc.wait(timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            # only the process group this invocation created
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+    log_text = log.read_text(errors="replace")
+    script_errors = [l for l in log_text.splitlines() if ":: script call " in l]
+    callback_failures = [l for l in log_text.splitlines() if "script callback failure" in l]
+    res = {"scenario": name, "exit_code": proc.returncode, "timed_out": timed_out,
+           "seconds": round(time.time() - started, 2), "screenshot": None,
+           "script_errors": script_errors, "callback_failures": callback_failures}
+    if shot.exists():
+        png = RUN_DIR / "frames" / (name + ".png")
+        Image.open(shot).convert("RGB").save(png)
+        colors = Image.open(png).convert("RGB").getcolors(maxcolors=1 << 24) or []
+        res["screenshot"] = {"png": str(png), "bytes": shot.stat().st_size,
+                             "distinct_colors": len(colors)}
+        problems = check_expectations(name, png)
+        res["assertions"] = {"ok": not problems, "problems": problems}
+        golden = GOLDEN_DIR / (name + ".png")
+        if accept and problems:
+            res["golden"] = "refused: assertions failed"
+        elif accept:
+            GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
+            Image.open(png).save(golden)
+            res["golden"] = "written"
+        elif golden.exists():
+            sim, extra = similarity(golden, png)
+            res["similarity"] = round(sim, 3)
+            res["matches_golden"] = sim >= MIN_SIMILARITY
+            res["diff"] = extra
+        else:
+            res["matches_golden"] = False
+            res["note"] = "no golden for %s" % name
+    res["ok"] = (res["exit_code"] == 0 and not res["timed_out"] and res.get("screenshot") is not None
+                 and res["assertions"]["ok"] and not callback_failures and not script_errors
+                 and res.get("matches_golden", res.get("golden") == "written"))
+    return res
+
+
+def selftest():
+    """Negative controls: the harness must fail when the client breaks on purpose."""
+    prepare()
+    checks = []
+    os.environ["OPENMT2_TESTROOM_BREAK"] = "1"
+    try:
+        r = run_scenario("ui_2d")
+    finally:
+        del os.environ["OPENMT2_TESTROOM_BREAK"]
+    checks.append(("swallowed script callback fails the run", r["ok"] is False
+                   and r["exit_code"] == 3 and bool(r.get("callback_failures"))))
+    os.environ["OPENMT2_TESTROOM_MUTATE"] = "1"
+    try:
+        r = run_scenario("ui_2d")
+    finally:
+        del os.environ["OPENMT2_TESTROOM_MUTATE"]
+    checks.append(("deliberate visual regression fails the golden", r["ok"] is False
+                   and r.get("matches_golden") is False
+                   and r.get("similarity", 100.0) < MIN_SIMILARITY))
+    for label, passed in checks:
+        print("selftest %-44s %s" % (label, "PASS" if passed else "FAIL"))
+    return 0 if all(p for _, p in checks) else 1
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else "run"
+    names = sys.argv[2:] or SCENARIOS
+    if mode == "selftest":
+        return selftest()
+    if mode not in ("run", "accept"):
+        sys.exit("usage: e06_testroom.py run|accept|selftest [scenario ...]")
+    prepare()
+    results = [run_scenario(n, accept=(mode == "accept")) for n in names]
+    summary = {"mode": mode, "tolerance": TOLERANCE, "min_similarity": MIN_SIMILARITY,
+               "ok": all(r["ok"] for r in results), "results": results}
+    (RUN_DIR / "result.json").write_text(json.dumps(summary, indent=1))
+    for r in results:
+        shot = r.get("screenshot") or {}
+        note = "TIMEOUT" if r["timed_out"] else ""
+        if r.get("callback_failures") or r.get("script_errors"):
+            note = "SCRIPT-ERROR"
+        print("%-8s ok=%-5s exit=%-3s sim=%-7s colors=%-5s %s" % (
+            r["scenario"], r["ok"], r["exit_code"], r.get("similarity", "-"),
+            shot.get("distinct_colors", "-"), note))
+    return 0 if summary["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

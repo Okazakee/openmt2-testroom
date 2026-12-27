@@ -1,0 +1,5 @@
+# E06 serverless testroom pack manifest
+version = 1
+name = testroom
+host = python
+entry = testroom.py
