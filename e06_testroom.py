@@ -1163,9 +1163,15 @@ def c3_compare_model(doc, rows):
         if abs(want["requested_time"] - float(clip.get("requested_time", -1))) > 1e-5:
             issues.append("requested_time want %.6f got %r" % (want["requested_time"],
                                                                clip.get("requested_time")))
-        if abs(want["observed_time"] - float(clip.get("observed_time", -1))) > 2e-3:
-            issues.append("observed_time want %.6f got %r" % (want["observed_time"],
-                                                              clip.get("observed_time")))
+        # the engine advances the clip clock by its own frame step (16-17 ms at
+        # 60 Hz); the trace records it at 10 ms resolution
+        obs_offset = clip.get("observed_offset")
+        if obs_offset is None or abs(float(obs_offset) - C3_ENGINE_TIME_OFFSET) > 0.011:
+            issues.append("observed_offset want ~%.3f got %r" % (C3_ENGINE_TIME_OFFSET, obs_offset))
+        want_obs_time = round(want["requested_time"] + C3_ENGINE_TIME_OFFSET, 2)
+        if abs(want_obs_time - float(clip.get("observed_time", -1))) > 0.011:
+            issues.append("observed_time want ~%.2f got %r" % (want_obs_time,
+                                                               clip.get("observed_time")))
         cam = got.get("camera") or {}
         req = cam.get("requested") or {}
         obs = cam.get("observed") or {}

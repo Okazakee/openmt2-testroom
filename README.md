@@ -228,7 +228,10 @@ per-tick records (ordered dispatched commands and the edges the window
 callbacks observed, pointer, held set, drag, actor x/y/z/yaw/speed, the engine
 world-matrix transform from `grpThing.GetPosition/GetRotation`, attempted vs
 applied motion, collision contacts, clip key and requested/observed local
-time, requested camera tuple and observed eye/target plus the one-frame target
+time — the engine advances its clip clock by its own frame step (16-17 ms at
+60 Hz), so the observed local time and its offset are recorded at 10 ms
+resolution to keep the trace byte-identical between runs —, requested camera
+tuple and observed eye/target plus the one-frame target
 lag), counts (updates/renders/captures/dispatched), the capture schedule,
 named assertions (expected/actual/tolerance/pass) and the exit reason. No
 timestamps, host paths or FPS: backend/package/present diagnostics stay in the

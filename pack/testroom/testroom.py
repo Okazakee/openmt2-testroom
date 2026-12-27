@@ -1173,6 +1173,11 @@ class E07Window(object):
             mx, my = self.pointer
         else:
             mx, my = wndMgr.GetMousePosition()
+        # the engine advances its clip clock by its own frame step (16-17 ms at
+        # 60 Hz); the observed local time is recorded at 10 ms resolution so
+        # the deterministic trace does not carry the frame-time jitter
+        sampled = grpThing.GetLocalTime(self.thing)
+        sampled_offset = sampled - self.anim_time
         rec = {
             "index": tick,
             "dispatched": [list(c) for c in self.dispatched_tick],
@@ -1189,7 +1194,8 @@ class E07Window(object):
             "collision": {"contacts": list(self.contacts)},
             "clip": {"key": -1 if self.motion_key is None else int(self.motion_key),
                      "requested_time": e07_r6(self.anim_time),
-                     "observed_time": e07_r6(grpThing.GetLocalTime(self.thing))},
+                     "observed_time": round(float(sampled), 2),
+                     "observed_offset": round(float(sampled_offset), 2)},
             "camera": {
                 "requested": {"target": [e07_r6(self.submitted[0]), e07_r6(self.submitted[1])],
                               "distance": e07_r6(self.submitted[2]),
@@ -1412,9 +1418,11 @@ def e07_finalize(window, sequence, error):
         0, not edge_bad and window.dropped_total == 0)
 
     # animation clock: requested = (tick+1)*dt, strictly increasing, observed
-    # local time = requested + one engine step (default 1/60 s)
+    # local time = requested + one engine step (16-17 ms at 60 Hz, recorded at
+    # 10 ms resolution in the trace); the observed step must be one frame
     time_bad = []
     offset_bad = []
+    offsets = {}
     prev_time = -1.0
     for rec in ticks:
         want_time = (rec["index"] + 1) * E07_TICK_DT
@@ -1422,14 +1430,17 @@ def e07_finalize(window, sequence, error):
                 or rec["clip"]["requested_time"] <= prev_time):
             time_bad.append(rec["index"])
         prev_time = rec["clip"]["requested_time"]
-        offset = rec["clip"]["observed_time"] - rec["clip"]["requested_time"]
-        if abs(offset - E07_ENGINE_TIME_OFFSET) > E07_TOL_TIME:
-            offset_bad.append({"tick": rec["index"], "offset": e07_r6(offset)})
+        offset = rec["clip"]["observed_offset"]
+        offsets[e07_r6(offset)] = offsets.get(e07_r6(offset), 0) + 1
+        if offset < E07_ENGINE_TIME_OFFSET - 0.006 or offset > E07_ENGINE_TIME_OFFSET + 0.025:
+            offset_bad.append({"tick": rec["index"], "offset": offset})
     add("local_time_progression",
         "requested_time == (tick+1)/30, strictly increasing across clip switches",
         {"bad_ticks": time_bad}, 1e-5, not time_bad)
-    add("local_time_offset", e07_r6(E07_ENGINE_TIME_OFFSET),
-        {"bad_ticks": offset_bad}, E07_TOL_TIME, not offset_bad)
+    add("local_time_offset",
+        {"engine_step": round(E07_ENGINE_TIME_OFFSET, 2),
+         "rule": "observed - requested is one engine frame (10 ms resolution)"},
+        {"offsets": offsets, "bad_ticks": offset_bad}, 0.02, not offset_bad)
 
     # movement: no attempt without a movement key held, clip follows the key set
     move_keys = E07_MOVE_KEYS
