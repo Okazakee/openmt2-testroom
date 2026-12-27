@@ -28,7 +28,7 @@ TIMEOUT = float(os.environ.get("E06_TIMEOUT", "60"))
 TOLERANCE = 2            # per-channel difference that still counts as equal
 MIN_SIMILARITY = 99.5    # percent of pixels that must match the golden
 
-SCENARIOS = ["clear", "ui_2d", "ui_3d", "camera", "texture", "text", "model"]
+SCENARIOS = ["clear", "ui_2d", "ui_3d", "camera", "texture", "text", "model", "animation"]
 # Per-scenario expectations checked on the captured frame.  A scenario has to
 # satisfy its own assertions before its output can become a golden: a blank
 # frame or a missing shape must fail, not merely differ from a picture.
@@ -65,6 +65,15 @@ EXPECTATIONS = {
               "samples": [(382, 278, (99, 20, 20)), (419, 278, (20, 30, 99)),
                           (451, 401, (75, 15, 15)), (492, 401, (15, 23, 75))],
               "regions": {"quad": (380, 270, 260, 180)}},
+    # Animated GR2 (anim_quad.gr2): same camera and lighting, drawn twice in
+    # one frame at local time 0 (quad centred) and 1.0 (Bip01_arm shifted +100
+    # along x).  Silhouette extends left (t=0 only) and right (t=1 only).
+    # Exact samples: a navy checker cell of the t=0 copy (never overdrawn) and
+    # of the t=1 copy (background in the no-motion negative control).
+    "animation": {"min_colors": 1000,
+                  "samples": [(370, 380, (16, 24, 79)), (735, 380, (16, 24, 80))],
+                  "regions": {"early_lobe": (345, 340, 50, 60),
+                              "late_lobe": (720, 355, 40, 50)}},
 }
 
 

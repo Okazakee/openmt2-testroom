@@ -153,6 +153,46 @@ def scenario_model():
     return run_panel(draw_model)
 
 
+# --- animation scenario (M2): synthetic anim_quad.gr2, 2-bone skeleton, one
+# --- position track on Bip01_arm, x 0 -> 200 over 2.0 s.  The quad follows
+# --- Bip01_arm, so at local time 0 it is centred on the origin and at local
+# --- time 1.0 it is shifted 100 units to +x.  The panel draws the SAME thing
+# --- twice per frame at two fixed local times: the union silhouette has a
+# --- left lobe only reachable at t=0 and a right lobe only reachable at t=1.
+ANIM = None
+
+
+def draw_animation():
+    if ANIM is None:
+        return
+    grp.SetGameRenderState()
+    grp.SetPerspective(45.0, float(1024) / 768.0, 100.0, 5000.0)
+    grp.SetEyeCamera(0.0, -500.0, 700.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+    grp.SetOmniLight()
+    grpThing.SetLocalTime(ANIM, 0.0)
+    grpThing.Update(ANIM)
+    grpThing.Render(ANIM)
+    grpThing.SetLocalTime(ANIM, 1.0)
+    grpThing.Update(ANIM)
+    grpThing.Render(ANIM)
+
+
+def scenario_animation():
+    global ANIM
+    ANIM = grpThing.Generate("anim_quad.gr2")
+    print("testroom: thing %r" % (ANIM,))
+    if ANIM is None:
+        return 0
+    if not os.environ.get("OPENMT2_TESTROOM_MUTATE"):
+        grpThing.RegisterMotion(ANIM, 0, "anim_quad.gr2")
+        grpThing.SetMotion(ANIM, 0, 0.0, 0, 1.0)
+    # negative control (OPENMT2_TESTROOM_MUTATE): no motion control is bound,
+    # so SetLocalTime advances the clock but the rig stays in rest pose and the
+    # right lobe never renders.
+    print("testroom: local time %r" % (grpThing.GetLocalTime(ANIM),))
+    return run_panel(draw_animation)
+
+
 SCENARIOS = {
     "clear": scenario_clear,
     "texture": scenario_texture,
@@ -161,6 +201,7 @@ SCENARIOS = {
     "camera": scenario_camera,
     "ui_3d": scenario_ui_3d,
     "model": scenario_model,
+    "animation": scenario_animation,
 }
 
 
