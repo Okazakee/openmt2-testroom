@@ -323,7 +323,9 @@ SCENARIOS = {
 # ===========================================================================
 import json
 import math
+import sys
 import time
+import traceback
 
 try:
     import hashlib
@@ -338,6 +340,18 @@ E07_BG = (0.10, 0.12, 0.16)
 E07_RUN_DIR = os.environ.get("OPENMT2_TESTROOM_RUN_DIR", "")
 E07_SEQUENCE = os.environ.get("OPENMT2_E07_SEQUENCE", "")
 E07_SEQUENCE_SCHEMA = "e07-3c-replay-1"
+# Stage B: deterministic state trace of an automated run, written next to the
+# captures (D6): $RUN_DIR/state/<scenario>.json.  Schema version is part of the
+# contract the driver validates.
+E07_TRACE_SCHEMA = "e07-3c-trace-1"
+E07_STATE_DIR = "state"
+# Negative controls (selftest only; the driver never sets them for a real
+# run):
+#   OPENMT2_E07_BREAK=1     drop the first dispatched movement key_down
+#   OPENMT2_E07_MUTATE=draw do not draw the actor (state stays valid)
+#   OPENMT2_E07_MUTATE=pose freeze the sampled animation local time at 0
+E07_BREAK = os.environ.get("OPENMT2_E07_BREAK", "")
+E07_MUTATE = os.environ.get("OPENMT2_E07_MUTATE", "")
 # interactive smoke knobs: OPENMT2_E07_TICKS > 0 bounds the manual loop and
 # OPENMT2_E07_SHOT arms one capture on its last tick (both off by default, so
 # a manual run is unbounded and captures nothing)
@@ -550,12 +564,44 @@ def e07_check_camera(tick, submitted, cam, eye, tgt):
         problems.append("app.GetCamera pitch %.3f != %.3f" % (cam[1], pitch))
     if abs(cam[3] - CAM_LOOK_HEIGHT) > CAM_TOLERANCE:
         problems.append("app.GetCamera height %.3f != %.3f" % (cam[3], CAM_LOOK_HEIGHT))
+    if abs(e07_angle_delta(cam[2] - rotation)) > CAM_TOLERANCE:
+        problems.append("app.GetCamera rotation %.3f != %.3f" % (cam[2], rotation))
     if problems:
         raise RuntimeError("3C camera check failed at tick %d: %s"
                            % (tick, "; ".join(problems)))
 
 
+# --- Stage B: deterministic observation helpers ----------------------------
+
+def e07_r6(value):
+    """Round a measured value to 6 decimals for the deterministic trace."""
+    return round(float(value), 6)
+
+
+def e07_read_transform(thing):
+    """Observed actor transform from the engine world matrix.
+
+    Uses the testroom-only grpThing.GetPosition/GetRotation getters, which
+    read CGraphicObjectInstance's world matrix (what the deformed model is
+    rendered with), never the values the scene submitted.  When the getters
+    are not present the observation is reported as unsupported, distinct from
+    a measured value.
+    """
+    get_position = getattr(grpThing, "GetPosition", None)
+    get_rotation = getattr(grpThing, "GetRotation", None)
+    if get_position is None or get_rotation is None:
+        return {"supported": False, "x": None, "y": None, "z": None, "yaw": None}
+    pos = get_position(thing)
+    return {"supported": True, "x": e07_r6(pos[0]), "y": e07_r6(pos[1]),
+            "z": e07_r6(pos[2]), "yaw": e07_r6(get_rotation(thing))}
+
+
 E07_DISPATCH = [0]
+E07_BREAK_STATE = {"done": False}
+E07_MOVE_KEYS = (DIK_W, DIK_A, DIK_S, DIK_D)
+E07_COMMANDS = ("key_down", "key_up", "mouse_move", "mouse_left_down",
+                "mouse_left_up", "focus_lost")
+E07_SEQUENCE_META = {}
 
 
 def e07_int_arg(command, index, low, high):
@@ -566,33 +612,113 @@ def e07_int_arg(command, index, low, high):
     if value < low or value > high:
         raise RuntimeError("3C: replay command %r argument %d = %r out of range %d..%d"
                            % (command, index, value, low, high))
-    return value
+    return int(value)
+
+
+def e07_check_command(command):
+    """Validate one replay command, return its normalised form."""
+    if not isinstance(command, list) or not command:
+        raise RuntimeError("3C: malformed replay command %r" % (command,))
+    name = command[0]
+    if not isinstance(name, basestring) or str(name) not in E07_COMMANDS:
+        raise RuntimeError("3C: unknown replay command %r" % (name,))
+    name = str(name)
+    if name in ("key_down", "key_up"):
+        if len(command) != 2:
+            raise RuntimeError("3C: %s expects 1 argument: %r" % (name, command))
+        return [name, e07_int_arg(command, 1, 0, 255)]
+    if name in ("mouse_move", "mouse_left_down", "mouse_left_up"):
+        if len(command) != 3:
+            raise RuntimeError("3C: %s expects 2 arguments: %r" % (name, command))
+        return [name, e07_int_arg(command, 1, 0, E07_SCREEN_W - 1),
+                e07_int_arg(command, 2, 0, E07_SCREEN_H - 1)]
+    if len(command) != 1:
+        raise RuntimeError("3C: focus_lost takes no arguments: %r" % (command,))
+    return [name]
+
+
+def e07_check_order(ticks):
+    """Fail closed on a repeated edge or an ambiguous same-tick order.
+
+    Walks the whole sequence with the held-key set and the drag flag: a
+    key_down for a key that is already held, a key_up for a key that is not
+    held, two edges for the same key in one tick, a second button down while
+    dragging and a button up that was never pressed are all refused before the
+    client starts.  focus_lost clears the held set and the drag, so a later
+    key_up for a key it released is refused too.
+    """
+    held = {}
+    drag = False
+    for index in range(len(ticks)):
+        seen = {}
+        for command in ticks[index].get("commands", []):
+            name = command[0]
+            if name in ("key_down", "key_up"):
+                key = command[1]
+                if key in seen:
+                    raise RuntimeError("3C: sequence tick %d has two edges for key %d"
+                                       % (index, key))
+                seen[key] = True
+                if name == "key_down":
+                    if key in held:
+                        raise RuntimeError("3C: sequence tick %d repeats key_down %d"
+                                           % (index, key))
+                    held[key] = True
+                else:
+                    if key not in held:
+                        raise RuntimeError("3C: sequence tick %d key_up %d without key_down"
+                                           % (index, key))
+                    held.pop(key)
+            elif name == "mouse_left_down":
+                if drag:
+                    raise RuntimeError("3C: sequence tick %d mouse_left_down while dragging"
+                                       % index)
+                drag = True
+            elif name == "mouse_left_up":
+                if not drag:
+                    raise RuntimeError("3C: sequence tick %d mouse_left_up without button down"
+                                       % index)
+                drag = False
+            elif name == "focus_lost":
+                held = {}
+                drag = False
 
 
 def e07_dispatch(commands):
-    """Dispatch one replay tick: wndMgr.Run* only, the platform input path."""
+    """Dispatch one replay tick: wndMgr.Run* only, the platform input path.
+
+    Returns (dispatched, dropped): the commands actually handed to the window
+    manager and the ones the OPENMT2_E07_BREAK negative control removed.
+    """
+    dispatched = []
+    dropped = []
     for command in commands:
-        if not isinstance(command, list) or not command:
-            raise RuntimeError("3C: malformed replay command %r" % (command,))
+        if (E07_BREAK == "1" and not E07_BREAK_STATE["done"]
+                and command[0] == "key_down" and command[1] in E07_MOVE_KEYS):
+            # negative control: drop one movement event before dispatch.  The
+            # trace records the dropped command, the observed edge count differs
+            # from the dispatched one and the state assertions fail.
+            E07_BREAK_STATE["done"] = True
+            dropped.append(command)
+            continue
         name = command[0]
         if name == "key_down":
-            wndMgr.RunKeyDown(e07_int_arg(command, 1, 0, 255))
+            wndMgr.RunKeyDown(command[1])
         elif name == "key_up":
-            wndMgr.RunKeyUp(e07_int_arg(command, 1, 0, 255))
+            wndMgr.RunKeyUp(command[1])
         elif name == "mouse_move":
-            wndMgr.RunMouseMove(e07_int_arg(command, 1, 0, E07_SCREEN_W - 1),
-                                e07_int_arg(command, 2, 0, E07_SCREEN_H - 1))
+            wndMgr.RunMouseMove(command[1], command[2])
         elif name == "mouse_left_down":
-            wndMgr.RunMouseLeftButtonDown(e07_int_arg(command, 1, 0, E07_SCREEN_W - 1),
-                                          e07_int_arg(command, 2, 0, E07_SCREEN_H - 1))
+            wndMgr.RunMouseLeftButtonDown(command[1], command[2])
         elif name == "mouse_left_up":
-            wndMgr.RunMouseLeftButtonUp(e07_int_arg(command, 1, 0, E07_SCREEN_W - 1),
-                                        e07_int_arg(command, 2, 0, E07_SCREEN_H - 1))
+            wndMgr.RunMouseLeftButtonUp(command[1], command[2])
         elif name == "focus_lost":
             wndMgr.RunFocusLost()
         else:
             raise RuntimeError("3C: unknown replay command %r" % (name,))
         E07_DISPATCH[0] += 1
+        dispatched.append(command)
+    return dispatched, dropped
 
 
 def e07_read_sequence(name):
@@ -600,7 +726,9 @@ def e07_read_sequence(name):
 
     No __file__ inference and no writable fallback: the path is the read-only
     pack mounted under the run dir handed over by the driver, and a missing,
-    malformed or unsupported sequence fails closed.
+    malformed or unsupported sequence fails closed.  The whole command list is
+    validated here, before the window exists: unknown/malformed commands, out
+    of range keys and an ambiguous same-tick order are refused up front.
     """
     if not name:
         raise RuntimeError("3C: replay mode needs OPENMT2_E07_SEQUENCE")
@@ -624,6 +752,11 @@ def e07_read_sequence(name):
         raise RuntimeError("3C: sequence schema %r is not %r"
                            % (parsed.get("schema") if isinstance(parsed, dict) else None,
                               E07_SEQUENCE_SCHEMA))
+    scenario = parsed.get("sequence")
+    if (not isinstance(scenario, basestring) or scenario != name[:-len(".json")]
+            or "/" in scenario or ".." in scenario):
+        raise RuntimeError("3C: sequence id %r does not match the file %r"
+                           % (scenario, name))
     ticks = parsed.get("ticks")
     if not isinstance(ticks, list) or not ticks:
         raise RuntimeError("3C: sequence has no ticks")
@@ -637,27 +770,48 @@ def e07_read_sequence(name):
         commands = entry.get("commands", [])
         if not isinstance(commands, list):
             raise RuntimeError("3C: sequence tick %d commands is not a list" % index)
+        normalized = []
+        for command in commands:
+            normalized.append(e07_check_command(command))
+        entry["commands"] = normalized
+    e07_check_order(ticks)
     dt = float(parsed.get("dt", E07_TICK_DT))
     if abs(dt - E07_TICK_DT) > 0.000001:
         raise RuntimeError("3C: sequence dt %r is not the 1/30 s tick" % (dt,))
     captures = parsed.get("captures", [])
     if not isinstance(captures, list):
         raise RuntimeError("3C: sequence captures is not a list")
+    seen_names = {}
+    last_tick = -1
     for entry in captures:
         if not isinstance(entry, dict):
             raise RuntimeError("3C: malformed capture entry %r" % (entry,))
         tick = entry.get("tick")
         shot = entry.get("name")
+        cap_id = entry.get("id")
         if isinstance(tick, bool) or not isinstance(tick, int) or tick < 0:
             raise RuntimeError("3C: capture tick %r is not a tick index" % (tick,))
         if tick > len(ticks):
             raise RuntimeError("3C: capture tick %d is past the terminal tick %d"
                                % (tick, len(ticks)))
+        if tick < last_tick:
+            raise RuntimeError("3C: capture ticks are not in order (tick %d)" % tick)
+        last_tick = tick
         # json gives unicode strings on Python 2.7: basestring, not str
         if (not isinstance(shot, basestring) or "/" in shot or ".." in shot
                 or not shot.endswith(".tga")):
             raise RuntimeError("3C: capture name %r must be a relative .tga basename"
                                % (shot,))
+        if shot in seen_names:
+            raise RuntimeError("3C: capture name %r is used twice" % (shot,))
+        if not isinstance(cap_id, basestring) or not cap_id:
+            raise RuntimeError("3C: capture %r has no id" % (shot,))
+        seen_names[shot] = True
+        entry["name"] = str(shot)
+        entry["id"] = str(cap_id)
+    E07_SEQUENCE_META["id"] = "pack/testroom/sequences/" + name
+    E07_SEQUENCE_META["sha256"] = digest
+    E07_SEQUENCE_META["bytes"] = len(data)
     print("3C sequence name=%s schema=%s path=%s realpath=%s bytes=%d sha256=%s "
           "ticks=%d captures=%d dt=%.6f"
           % (name, parsed.get("schema"), path, os.path.realpath(path), len(data),
@@ -734,7 +888,10 @@ def e07_render(window, tick):
             grp.RenderCube(prop[2], prop[3], prop[6], prop[4], prop[5], prop[7])
     grp.SetOmniLight()
     grpThing.Update(window.thing)
-    grpThing.Render(window.thing)
+    # negative control OPENMT2_E07_MUTATE=draw: the actor is not drawn; the
+    # state and the trace stay valid, the rendered frame is missing the actor
+    if E07_MUTATE != "draw":
+        grpThing.Render(window.thing)
     grp.PopState()
     grp.SetInterfaceRenderState()
     if window.mode == "interactive":
@@ -795,18 +952,38 @@ class E07Window(object):
         self.captures_by_tick = {}
         if sequence:
             for entry in sequence.get("captures", []):
-                self.captures_by_tick.setdefault(entry["tick"], []).append(entry["name"])
+                self.captures_by_tick.setdefault(entry["tick"], []).append(entry)
+        # --- Stage B observation: the deterministic trace (D6) ---
+        self.obs_edges = []          # edges seen since the last tick snapshot
+        self.trace_ticks = []
+        self.capture_log = []
+        self.dispatched_tick = []
+        self.dropped_tick = []
+        self.dispatched_total = 0
+        self.dropped_total = 0
+        self.scenario = sequence.get("sequence") if sequence else ""
+        self.sequence_meta = dict(E07_SEQUENCE_META)
+        self.framebuffer = (E07_SCREEN_W, E07_SCREEN_H)
+        self.exit_error = None
+        self.finalized = False
+        # pointer of record: in replay only a sequence mouse command moves the
+        # pointer (the host SDL pointer is written into the window manager
+        # every frame, so the scripted position is sampled right after the
+        # dispatch that set it; interactive mode polls every tick as before)
+        self.pointer = (0, 0)
 
     # --- window callbacks: the ONLY route into the input state -------------
     def OnKeyDown(self, key):
         self.held[int(key)] = True
         self.key_events += 1
+        self.obs_edges.append(["key_down", int(key)])
         if int(key) == DIK_ESCAPE:
             self.quit = True
         return True
 
     def OnKeyUp(self, key):
         self.held.pop(int(key), None)
+        self.obs_edges.append(["key_up", int(key)])
         return True
 
     def OnMouseLeftButtonDown(self):
@@ -817,10 +994,12 @@ class E07Window(object):
         self.drag_x = mx
         self.drag_y = my
         self.drag_events += 1
+        self.obs_edges.append(["mouse_left_down", 0])
         return True
 
     def OnMouseLeftButtonUp(self):
         self.drag = False
+        self.obs_edges.append(["mouse_left_up", 0])
         return True
 
     def OnFocusLost(self):
@@ -828,6 +1007,7 @@ class E07Window(object):
         self.held.clear()
         self.drag = False
         self.focus_lost += 1
+        self.obs_edges.append(["focus_lost", 0])
         return True
 
     # --- simulation --------------------------------------------------------
@@ -908,7 +1088,10 @@ class E07Window(object):
             self.motion_key = None
         want_key = ACTOR_MOVE_KEY if self.moving else ACTOR_IDLE_KEY
         if want_key != self.motion_key:
-            grpThing.SetMotion(self.thing, want_key, 0.0, 0, 1.0)
+            # negative control OPENMT2_E07_MUTATE=pose: never bind a motion so
+            # the rendered pose stays at rest while the state stays valid
+            if E07_MUTATE != "pose":
+                grpThing.SetMotion(self.thing, want_key, 0.0, 0, 1.0)
             self.motion_key = want_key
         grpThing.SetLocalTime(self.thing, self.anim_time)
         grpThing.SetPosition(self.thing, self.x, self.y, 0.0)
@@ -931,6 +1114,8 @@ class E07Window(object):
         # drag orbit: the pointer is polled once per tick, and only a captured
         # drag (button down, no focus loss) consumes the delta
         mx, my = wndMgr.GetMousePosition()
+        if self.mode == "replay":
+            mx, my = self.pointer
         if self.drag:
             ddx = mx - self.drag_x
             ddy = my - self.drag_y
@@ -980,9 +1165,66 @@ class E07Window(object):
                  eye[0], eye[1], eye[2], target[0], target[1], target[2],
                  self.renders, self.captures))
 
+    def record_tick(self, tick, dt, attempt, applied, eye, target, cam):
+        """One deterministic tick record of the D6 trace (rounded, no clock)."""
+        observed = self.obs_edges
+        self.obs_edges = []
+        if self.mode == "replay":
+            mx, my = self.pointer
+        else:
+            mx, my = wndMgr.GetMousePosition()
+        rec = {
+            "index": tick,
+            "dispatched": [list(c) for c in self.dispatched_tick],
+            "dropped": [list(c) for c in self.dropped_tick],
+            "observed": [list(e) for e in observed],
+            "pointer": [int(mx), int(my)],
+            "held": sorted(int(k) for k in self.held.keys()),
+            "drag": 1 if self.drag else 0,
+            "actor": {"x": e07_r6(self.x), "y": e07_r6(self.y), "z": 0.0,
+                      "yaw": e07_r6(self.yaw), "speed": e07_r6(self.applied_speed)},
+            "transform": e07_read_transform(self.thing),
+            "motion": {"attempted": [e07_r6(attempt[0]), e07_r6(attempt[1])],
+                       "applied": [e07_r6(applied[0]), e07_r6(applied[1])]},
+            "collision": {"contacts": list(self.contacts)},
+            "clip": {"key": -1 if self.motion_key is None else int(self.motion_key),
+                     "requested_time": e07_r6(self.anim_time),
+                     "observed_time": e07_r6(grpThing.GetLocalTime(self.thing))},
+            "camera": {
+                "requested": {"target": [e07_r6(self.submitted[0]), e07_r6(self.submitted[1])],
+                              "distance": e07_r6(self.submitted[2]),
+                              "pitch": e07_r6(self.submitted[3]),
+                              "rotation": e07_r6(self.submitted[4])},
+                "lagged_target": [e07_r6(self.expected_now[0]), e07_r6(self.expected_now[1])],
+                "observed": {"eye": [e07_r6(eye[0]), e07_r6(eye[1]), e07_r6(eye[2])],
+                             "target": [e07_r6(target[0]), e07_r6(target[1]),
+                                        e07_r6(target[2])],
+                             "distance": e07_r6(cam[0]), "pitch": e07_r6(cam[1]),
+                             "rotation": e07_r6(cam[2]), "height": e07_r6(cam[3])},
+            },
+            "captures": [],
+        }
+        self.trace_ticks.append(rec)
+        return rec
+
+    def finish_replay(self):
+        """Evaluate the run assertions and write the trace from OnRender.
+
+        Called on the exit frame so a failed assertion is reported as a script
+        callback failure (client exit code 3) and the trace is already on disk
+        when the exception leaves the scene.
+        """
+        if self.mode != "replay" or self.finalized:
+            return
+        self.finalized = True
+        failed = e07_finalize(self, self.sequence, None)
+        if failed:
+            raise RuntimeError("3C: scenario assertions failed: %s" % ", ".join(failed))
+
     def OnRender(self):
         self.renders += 1
         if self.exit_requested:
+            self.finish_replay()
             app.Exit()
             return
         tick = self.tick
@@ -993,10 +1235,22 @@ class E07Window(object):
                 # requested one frame after the last render/capture
                 self.exit_requested = True
                 self.exit_reason = "sequence"
+                self.finish_replay()
                 app.Exit()
                 return
+            self.dispatched_tick = []
+            self.dropped_tick = []
             if tick < self.seq_count:
-                e07_dispatch(self.sequence["ticks"][tick].get("commands", []))
+                dispatched, dropped = e07_dispatch(
+                    self.sequence["ticks"][tick].get("commands", []))
+                self.dispatched_tick = dispatched
+                self.dropped_tick = dropped
+                self.dispatched_total += len(dispatched)
+                self.dropped_total += len(dropped)
+                for command in dispatched:
+                    if command[0] in ("mouse_move", "mouse_left_down", "mouse_left_up"):
+                        mx, my = wndMgr.GetMousePosition()
+                        self.pointer = (int(mx), int(my))
         elif E07_TICKS > 0 and tick >= E07_TICKS:
             # bounded interactive smoke: exit one frame after the last render
             self.exit_requested = True
@@ -1014,15 +1268,295 @@ class E07Window(object):
         eye, target, cam = e07_render(self, tick)
         self.updates += 1
         self.log_tick(tick, dt, attempted, applied, eye, target, cam)
+        rec = None
         if self.mode == "replay":
-            for shot in self.captures_by_tick.get(tick, ()):
+            rec = self.record_tick(tick, dt, attempted, applied, eye, target, cam)
+            for entry in self.captures_by_tick.get(tick, ()):
                 # json gives unicode strings; the capture API takes a str
-                app.Screenshot(str(shot))
+                app.Screenshot(str(entry["name"]))
                 self.captures += 1
+                rec["captures"].append({"id": str(entry["id"]), "name": str(entry["name"])})
+                self.capture_log.append({"tick": tick, "id": str(entry["id"]),
+                                         "name": str(entry["name"])})
         elif E07_SHOT and E07_TICKS > 0 and tick == E07_TICKS - 1:
             # interactive smoke capture: manual path only, HUD included
             app.Screenshot(str(E07_SHOT))
             self.captures += 1
+
+
+# --- Stage B: named assertions and the deterministic trace ----------------
+
+E07_TOL_POS = 0.01           # units, float32 world matrix vs submitted
+E07_TOL_YAW = 0.05           # degrees, matrix-derived yaw vs submitted
+E07_TOL_CAM = CAM_TOLERANCE  # units
+E07_TOL_TIME = 0.002         # seconds, GetLocalTime offset
+E07_ENGINE_TIME_OFFSET = 1.0 / 60.0
+
+
+def e07_edge_list(commands):
+    """Dispatcher side of the observation: the edges a tick must deliver."""
+    edges = []
+    for command in commands:
+        name = command[0]
+        if name == "key_down":
+            edges.append(["key_down", int(command[1])])
+        elif name == "key_up":
+            edges.append(["key_up", int(command[1])])
+        elif name == "mouse_left_down":
+            edges.append(["mouse_left_down", 0])
+        elif name == "mouse_left_up":
+            edges.append(["mouse_left_up", 0])
+        elif name == "focus_lost":
+            edges.append(["focus_lost", 0])
+    return edges
+
+
+def e07_finalize(window, sequence, error):
+    """Evaluate the run invariants and write $RUN_DIR/state/<scenario>.json.
+
+    Every expected value below is a rule of the documented contract (pinned
+    framebuffer, the camera submission tuple and its one-frame target lag, the
+    collision footprint and arena, the animation clock, the capture schedule),
+    never a copy of what the scene just computed.  The driver validates the
+    same trace independently against its own kinematic model.
+    """
+    ticks = window.trace_ticks
+    assertions = []
+
+    def add(name, expected, actual, tolerance, passed):
+        assertions.append({"name": name, "expected": expected, "actual": actual,
+                           "tolerance": tolerance, "pass": bool(passed)})
+
+    add("framebuffer_dims", [E07_SCREEN_W, E07_SCREEN_H],
+        [int(window.framebuffer[0]), int(window.framebuffer[1])], 0,
+        list(window.framebuffer) == [E07_SCREEN_W, E07_SCREEN_H])
+
+    # camera: the visible target lags the actor by one frame (D5), the eye and
+    # the distance/pitch/rotation/height are the tuple submitted this tick
+    lag_bad = []
+    cam_bad = []
+    for index in range(len(ticks)):
+        rec = ticks[index]
+        if index == 0:
+            want_lag = (0.0, 0.0)
+        else:
+            prev = ticks[index - 1]["actor"]
+            want_lag = (prev["x"], prev["y"])
+        lag = rec["camera"]["lagged_target"]
+        if (abs(lag[0] - want_lag[0]) > E07_TOL_POS
+                or abs(lag[1] - want_lag[1]) > E07_TOL_POS):
+            lag_bad.append(rec["index"])
+        obs = rec["camera"]["observed"]
+        sub = rec["camera"]["requested"]
+        want_tgt = (lag[0], lag[1], CAM_LOOK_HEIGHT)
+        want_eye = e07_camera_expected(want_tgt, sub["distance"], sub["pitch"],
+                                       sub["rotation"])
+        problems = []
+        for axis, label in ((0, "x"), (1, "y"), (2, "z")):
+            if abs(obs["target"][axis] - want_tgt[axis]) > E07_TOL_CAM:
+                problems.append("target." + label)
+            if abs(obs["eye"][axis] - want_eye[axis]) > E07_TOL_CAM:
+                problems.append("eye." + label)
+        if abs(obs["distance"] - sub["distance"]) > E07_TOL_CAM:
+            problems.append("distance")
+        if abs(obs["pitch"] - sub["pitch"]) > E07_TOL_CAM:
+            problems.append("pitch")
+        if abs(e07_angle_delta(obs["rotation"] - sub["rotation"])) > E07_TOL_CAM:
+            problems.append("rotation")
+        if abs(obs["height"] - CAM_LOOK_HEIGHT) > E07_TOL_CAM:
+            problems.append("height")
+        if problems:
+            cam_bad.append({"tick": rec["index"], "problems": problems})
+    add("camera_lag_target",
+        {"target": "actor position of the previous tick (one frame lag)"},
+        {"bad_ticks": lag_bad}, E07_TOL_POS, not lag_bad)
+    add("camera_readback",
+        {"eye": "from the lagged target and the submitted distance/pitch/rotation",
+         "height": CAM_LOOK_HEIGHT},
+        {"checked": len(ticks), "mismatched": cam_bad}, E07_TOL_CAM, not cam_bad)
+
+    # actor transform: the engine world matrix must hold what the scene submitted
+    tr_bad = []
+    supported = 0
+    for rec in ticks:
+        tr = rec["transform"]
+        if not tr.get("supported"):
+            continue
+        supported += 1
+        act = rec["actor"]
+        problems = []
+        for axis in ("x", "y", "z"):
+            if abs(tr[axis] - act[axis]) > E07_TOL_POS:
+                problems.append(axis)
+        if abs(e07_angle_delta(tr["yaw"] - act["yaw"])) > E07_TOL_YAW:
+            problems.append("yaw")
+        if problems:
+            tr_bad.append({"tick": rec["index"], "problems": problems})
+    add("actor_transform_getter",
+        {"supported_ticks": len(ticks), "position": "submitted x/y/z",
+         "yaw": "submitted yaw"},
+        {"supported_ticks": supported, "mismatched": tr_bad},
+        {"position": E07_TOL_POS, "yaw": E07_TOL_YAW},
+        supported == len(ticks) and not tr_bad)
+
+    # input seam: every dispatched edge must be observed exactly once, in order
+    edge_bad = []
+    for rec in ticks:
+        want = e07_edge_list(rec["dispatched"])
+        if rec["observed"] != want:
+            edge_bad.append({"tick": rec["index"], "dispatched": want,
+                             "observed": rec["observed"]})
+    add("dispatch_observed_edges",
+        {"edges": "each dispatched edge observed once, in order", "dropped": 0},
+        {"mismatched": edge_bad, "dropped": window.dropped_total},
+        0, not edge_bad and window.dropped_total == 0)
+
+    # animation clock: requested = (tick+1)*dt, strictly increasing, observed
+    # local time = requested + one engine step (default 1/60 s)
+    time_bad = []
+    offset_bad = []
+    prev_time = -1.0
+    for rec in ticks:
+        want_time = (rec["index"] + 1) * E07_TICK_DT
+        if (abs(rec["clip"]["requested_time"] - want_time) > 1e-5
+                or rec["clip"]["requested_time"] <= prev_time):
+            time_bad.append(rec["index"])
+        prev_time = rec["clip"]["requested_time"]
+        offset = rec["clip"]["observed_time"] - rec["clip"]["requested_time"]
+        if abs(offset - E07_ENGINE_TIME_OFFSET) > E07_TOL_TIME:
+            offset_bad.append({"tick": rec["index"], "offset": e07_r6(offset)})
+    add("local_time_progression",
+        "requested_time == (tick+1)/30, strictly increasing across clip switches",
+        {"bad_ticks": time_bad}, 1e-5, not time_bad)
+    add("local_time_offset", e07_r6(E07_ENGINE_TIME_OFFSET),
+        {"bad_ticks": offset_bad}, E07_TOL_TIME, not offset_bad)
+
+    # movement: no attempt without a movement key held, clip follows the key set
+    move_keys = E07_MOVE_KEYS
+    idle_bad = []
+    clip_bad = []
+    for rec in ticks:
+        moving = False
+        for key in move_keys:
+            if key in rec["held"]:
+                moving = True
+        if not moving:
+            if (rec["motion"]["attempted"] != [0.0, 0.0]
+                    or rec["motion"]["applied"] != [0.0, 0.0]
+                    or rec["actor"]["speed"] != 0.0):
+                idle_bad.append(rec["index"])
+        want_clip = ACTOR_MOVE_KEY if moving else ACTOR_IDLE_KEY
+        if rec["clip"]["key"] != want_clip:
+            clip_bad.append(rec["index"])
+    add("zero_motion_when_idle",
+        {"attempted": [0.0, 0.0], "applied": [0.0, 0.0], "speed": 0.0},
+        {"bad_ticks": idle_bad}, 0, not idle_bad)
+    add("clip_follows_motion", {"clip": "move key iff a movement key is held"},
+        {"bad_ticks": clip_bad}, 0, not clip_bad)
+
+    # collision: the footprint never enters a solid box or leaves the arena
+    pen_bad = []
+    contact_bad = []
+    h = ACTOR_HALF
+    ax0, ay0, ax1, ay1 = ARENA_LIMIT
+    for rec in ticks:
+        x = rec["actor"]["x"]
+        y = rec["actor"]["y"]
+        if (x < ax0 + h - 1e-6 or x > ax1 - h + 1e-6
+                or y < ay0 + h - 1e-6 or y > ay1 - h + 1e-6):
+            pen_bad.append({"tick": rec["index"], "where": "arena"})
+        for pid, bx0, by0, bx1, by1 in E07_SOLIDS:
+            if (x + h > bx0 + 1e-6 and x - h < bx1 - 1e-6
+                    and y + h > by0 + 1e-6 and y - h < by1 - 1e-6):
+                pen_bad.append({"tick": rec["index"], "solid": pid})
+        att = rec["motion"]["attempted"]
+        app = rec["motion"]["applied"]
+        clamped = math.hypot(app[0], app[1]) < math.hypot(att[0], att[1]) - 1e-9
+        if bool(rec["collision"]["contacts"]) != clamped:
+            contact_bad.append(rec["index"])
+    add("no_penetration",
+        {"footprint_half": h, "arena": [ax0, ay0, ax1, ay1],
+         "solids": [s[0] for s in E07_SOLIDS]},
+        {"violations": pen_bad}, 1e-6, not pen_bad)
+    add("contacts_match_clamping",
+        {"contacts": "non-empty exactly when applied < attempted"},
+        {"bad_ticks": contact_bad}, 1e-9, not contact_bad)
+
+    # camera limits and the pinned tick/frame counts of the replay loop
+    lim_bad = []
+    for rec in ticks:
+        cam = rec["camera"]["observed"]
+        if (cam["pitch"] < CAM_PITCH_MIN - 1e-6 or cam["pitch"] > CAM_PITCH_MAX + 1e-6
+                or cam["distance"] < CAM_DISTANCE_MIN - 1e-3
+                or cam["distance"] > CAM_DISTANCE_MAX + 1e-3):
+            lim_bad.append(rec["index"])
+    add("camera_limits",
+        {"pitch": [CAM_PITCH_MIN, CAM_PITCH_MAX],
+         "distance": [CAM_DISTANCE_MIN, CAM_DISTANCE_MAX]},
+        {"violations": lim_bad}, 1e-3, not lim_bad)
+
+    seq_ticks = len(sequence["ticks"])
+    add("replay_counts",
+        {"updates": seq_ticks + 1, "renders": seq_ticks + 2,
+         "ticks": seq_ticks + 1, "captures": len(sequence.get("captures", []))},
+        {"updates": window.updates, "renders": window.renders,
+         "ticks": len(ticks), "captures": window.captures}, 0,
+        window.updates == seq_ticks + 1 and window.renders == seq_ticks + 2
+        and len(ticks) == seq_ticks + 1
+        and window.captures == len(sequence.get("captures", [])))
+
+    want_caps = [{"tick": entry["tick"], "id": entry["id"], "name": entry["name"]}
+                 for entry in sequence.get("captures", [])]
+    add("capture_schedule", want_caps, window.capture_log, 0,
+        window.capture_log == want_caps)
+
+    failed = [a["name"] for a in assertions if not a["pass"]]
+    if error is not None:
+        reason = "error"
+    elif failed:
+        reason = "assertions_failed"
+    elif window.exit_reason == "sequence":
+        reason = "sequence"
+    else:
+        reason = window.exit_reason or "unknown"
+
+    doc = {
+        "schema": E07_TRACE_SCHEMA,
+        "scenario": window.scenario,
+        "sequence": {"id": window.sequence_meta.get("id", ""),
+                     "sha256": window.sequence_meta.get("sha256", ""),
+                     "bytes": window.sequence_meta.get("bytes", 0)},
+        "dt": round(E07_TICK_DT, 9),
+        "framebuffer": [int(window.framebuffer[0]), int(window.framebuffer[1])],
+        "mode": window.mode,
+        "negative_control": {"break": E07_BREAK, "mutate": E07_MUTATE},
+        "counts": {"ticks": len(ticks), "sequence_ticks": seq_ticks,
+                   "updates": window.updates, "renders": window.renders,
+                   "captures": window.captures,
+                   "dispatched": window.dispatched_total,
+                   "dropped": window.dropped_total},
+        "captures": window.capture_log,
+        "ticks": ticks,
+        "assertions": assertions,
+        "exit": {"reason": reason, "failed": failed, "error": error},
+    }
+    state_dir = os.path.join(E07_RUN_DIR, E07_STATE_DIR)
+    if not os.path.isdir(state_dir):
+        os.makedirs(state_dir)
+    path = os.path.join(state_dir, window.scenario + ".json")
+    handle = open(path, "wb")
+    try:
+        handle.write(json.dumps(doc, sort_keys=True, indent=1))
+        # chr(10), not a backslash escape: the client embeds this file in a
+        # triple-quoted string literal when it loads the pack entry, so any
+        # backslash escape in the source is expanded before compilation
+        handle.write(chr(10))
+    finally:
+        handle.close()
+    print("3C trace scenario=%s path=%s ticks=%d assertions=%d failed=%s reason=%s"
+          % (window.scenario, path, len(ticks), len(assertions),
+             ",".join(failed) or "-", reason))
+    return failed
 
 
 def e07_run(mode):
@@ -1041,6 +1575,7 @@ def e07_run(mode):
     window = E07Window(thing, mode, sequence)
     screen = (wndMgr.GetScreenWidth(), wndMgr.GetScreenHeight())
     win = (wndMgr.GetWindowWidth(window.hWnd), wndMgr.GetWindowHeight(window.hWnd))
+    window.framebuffer = (screen[0], screen[1])
     print("3C init mode=%s actor=%s motions=%s props=%d solids=%d bounds=%s "
           "framebuffer=%dx%d screen=%s window=%s"
           % (mode, ACTOR_MODEL, ",".join(str(k) for k, _f in ACTOR_MOTION),
@@ -1049,13 +1584,28 @@ def e07_run(mode):
     if screen != (E07_SCREEN_W, E07_SCREEN_H):
         raise RuntimeError("3C: wndMgr screen size %s is not %dx%d"
                            % (str(screen), E07_SCREEN_W, E07_SCREEN_H))
+    if win != (E07_SCREEN_W, E07_SCREEN_H):
+        raise RuntimeError("3C: window size %s is not %dx%d"
+                           % (str(win), E07_SCREEN_W, E07_SCREEN_H))
     if mode == "interactive":
         e07_hud_init()
     # first camera submission before the loop so tick 0 already renders with it
     app.SetCenterPosition(0.0, 0.0, 0.0)
     app.SetCamera(window.cam_distance, window.cam_pitch, window.cam_rotation,
                   CAM_LOOK_HEIGHT)
-    app.Loop()
+    try:
+        app.Loop()
+    except Exception as exc:
+        if mode == "replay" and not window.finalized:
+            # the failure is part of the trace: write the partial run with the
+            # error and the assertions evaluated so far, then let it propagate
+            try:
+                e07_finalize(window, sequence,
+                             "%s: %s" % (exc.__class__.__name__, exc))
+            except Exception:
+                traceback.print_exc(file=sys.stdout)
+                sys.stdout.flush()
+        raise
     print("3C done mode=%s ticks=%d renders=%d updates=%d captures=%d dispatches=%d "
           "key_events=%d drag_events=%d focus_lost=%d reason=%s pos=(%.3f,%.3f) "
           "yaw=%.3f clip=%d t=%.4f cam=(%.3f,%.3f,%.3f)"

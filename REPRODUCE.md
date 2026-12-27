@@ -245,11 +245,12 @@ CTest/API test targets need `-DBUILD_TESTS=ON` with the superproject test
 targets built and `E06_TESTROOM_HARNESS` set (CMake variables documented in
 `README.md`).
 
-## 8. E07 3C scene (Stage A: assets + shared interactive/replay scene)
+## 8. E07 3C scene (assets, shared scene, the four automated scenarios)
 
-Stage A ships the 3C scene and its assets, not the four `c3_*` scenarios and
-their goldens (Stage B). The E06 suite is unchanged: the same pack, the same
-nine scenarios, the same goldens.
+The E06 suite is unchanged: the same pack, the same nine scenarios, the same
+goldens. The four `c3_*` scenarios, their traces and their negative controls
+are Stage B; no c3 golden is promoted yet and no c3 scenario is in the default
+CI list.
 
 Build the E07 client binaries from the tuple (client `feat/e07-3c`, neoeter-python
 `feat/e07-3c`, neoeter GL/VK/GLES unchanged) into `builds/e07-{gl,vk,gles}`, then:
@@ -290,4 +291,24 @@ Generator (committed, deterministic, `--check` verifies the assets):
 python3 tools/make_actor_gr2.py            # writes e07_actor{, _idle, _move}.gr2
 python3 tools/make_actor_gr2.py --check    # byte-for-byte comparison
 ```
+
+The four automated scenarios (Stage B, run through the driver inside the pinned
+headless image with a private Xvfb; `--candidate` while no golden exists):
+
+```bash
+# driver wrapper: <gl|vk|gles> <harness> <run_dir> [driver args]
+bash <evidence>/scripts/e07b1_c3_xvfb.sh gl "$HARNESS" "$RUN" \
+  run --candidate c3_move c3_camera c3_anim c3_interactive
+# negative controls (dropped movement event, suppressed actor draw, frozen
+# pose, accept refusals, missing/stale trace)
+bash <evidence>/scripts/e07b1_c3_xvfb.sh gl "$HARNESS" "$RUN2" selftest-c3
+# the E06 selftest and its nine scenarios are unchanged
+bash ci/e06_ci_headless.sh gl --artifacts "$ART"
+```
+
+Each c3 run writes `state/<scenario>.json` (the D6 trace) next to
+`captures/<scenario>_*.tga`; the driver converts the captures to PNG, validates
+the trace schema/hash/schedule, replays the committed sequence through its own
+kinematic model, evaluates the named checkpoints and the image checks, and
+writes `<run_dir>/result.json`.
 

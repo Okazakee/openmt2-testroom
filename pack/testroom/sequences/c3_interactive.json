@@ -1,0 +1,203 @@
+{
+ "schema": "e07-3c-replay-1",
+ "sequence": "c3_interactive",
+ "doc": "E07 c3_interactive: short replay through the real app.Loop(): walk 9 ticks, release, left-drag orbit/pitch, release, reverse S 9 ticks.",
+ "dt": 0.03333333333333333,
+ "captures": [
+  {
+   "tick": 8,
+   "id": "walk",
+   "name": "c3_interactive_walk.tga"
+  },
+  {
+   "tick": 15,
+   "id": "orbit",
+   "name": "c3_interactive_orbit.tga"
+  },
+  {
+   "tick": 28,
+   "id": "reverse",
+   "name": "c3_interactive_reverse.tga"
+  }
+ ],
+ "ticks": [
+  {
+   "tick": 0,
+   "commands": []
+  },
+  {
+   "tick": 1,
+   "commands": [
+    [
+     "key_down",
+     17
+    ]
+   ]
+  },
+  {
+   "tick": 2,
+   "commands": []
+  },
+  {
+   "tick": 3,
+   "commands": []
+  },
+  {
+   "tick": 4,
+   "commands": []
+  },
+  {
+   "tick": 5,
+   "commands": []
+  },
+  {
+   "tick": 6,
+   "commands": []
+  },
+  {
+   "tick": 7,
+   "commands": []
+  },
+  {
+   "tick": 8,
+   "commands": []
+  },
+  {
+   "tick": 9,
+   "commands": []
+  },
+  {
+   "tick": 10,
+   "commands": [
+    [
+     "key_up",
+     17
+    ]
+   ]
+  },
+  {
+   "tick": 11,
+   "commands": [
+    [
+     "mouse_move",
+     512,
+     384
+    ]
+   ]
+  },
+  {
+   "tick": 12,
+   "commands": [
+    [
+     "mouse_left_down",
+     512,
+     384
+    ]
+   ]
+  },
+  {
+   "tick": 13,
+   "commands": [
+    [
+     "mouse_move",
+     452,
+     384
+    ]
+   ]
+  },
+  {
+   "tick": 14,
+   "commands": [
+    [
+     "mouse_move",
+     452,
+     420
+    ]
+   ]
+  },
+  {
+   "tick": 15,
+   "commands": [
+    [
+     "mouse_left_up",
+     452,
+     420
+    ]
+   ]
+  },
+  {
+   "tick": 16,
+   "commands": []
+  },
+  {
+   "tick": 17,
+   "commands": []
+  },
+  {
+   "tick": 18,
+   "commands": []
+  },
+  {
+   "tick": 19,
+   "commands": [
+    [
+     "key_down",
+     31
+    ]
+   ]
+  },
+  {
+   "tick": 20,
+   "commands": []
+  },
+  {
+   "tick": 21,
+   "commands": []
+  },
+  {
+   "tick": 22,
+   "commands": []
+  },
+  {
+   "tick": 23,
+   "commands": []
+  },
+  {
+   "tick": 24,
+   "commands": []
+  },
+  {
+   "tick": 25,
+   "commands": []
+  },
+  {
+   "tick": 26,
+   "commands": []
+  },
+  {
+   "tick": 27,
+   "commands": []
+  },
+  {
+   "tick": 28,
+   "commands": [
+    [
+     "key_up",
+     31
+    ]
+   ]
+  },
+  {
+   "tick": 29,
+   "commands": []
+  },
+  {
+   "tick": 30,
+   "commands": []
+  },
+  {
+   "tick": 31,
+   "commands": []
+  }
+ ]
+}

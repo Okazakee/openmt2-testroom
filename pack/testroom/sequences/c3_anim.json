@@ -1,0 +1,269 @@
+{
+ "schema": "e07-3c-replay-1",
+ "sequence": "c3_anim",
+ "doc": "E07 c3_anim: pinned idle 35 ticks (idle clip, local time 1/30..1.2), S at tick 35 (move clip, no local-time reset, actor keeps facing the camera), mid-cycle captures, release at tick 50 (back to idle), post-idle capture.",
+ "dt": 0.03333333333333333,
+ "captures": [
+  {
+   "tick": 0,
+   "id": "idle_start",
+   "name": "c3_anim_idle_start.tga"
+  },
+  {
+   "tick": 33,
+   "id": "idle_late",
+   "name": "c3_anim_idle_late.tga"
+  },
+  {
+   "tick": 39,
+   "id": "move_mid1",
+   "name": "c3_anim_move_mid1.tga"
+  },
+  {
+   "tick": 46,
+   "id": "move_mid2",
+   "name": "c3_anim_move_mid2.tga"
+  },
+  {
+   "tick": 52,
+   "id": "idle_back",
+   "name": "c3_anim_idle_back.tga"
+  }
+ ],
+ "ticks": [
+  {
+   "tick": 0,
+   "commands": []
+  },
+  {
+   "tick": 1,
+   "commands": []
+  },
+  {
+   "tick": 2,
+   "commands": []
+  },
+  {
+   "tick": 3,
+   "commands": []
+  },
+  {
+   "tick": 4,
+   "commands": []
+  },
+  {
+   "tick": 5,
+   "commands": []
+  },
+  {
+   "tick": 6,
+   "commands": []
+  },
+  {
+   "tick": 7,
+   "commands": []
+  },
+  {
+   "tick": 8,
+   "commands": []
+  },
+  {
+   "tick": 9,
+   "commands": []
+  },
+  {
+   "tick": 10,
+   "commands": []
+  },
+  {
+   "tick": 11,
+   "commands": []
+  },
+  {
+   "tick": 12,
+   "commands": []
+  },
+  {
+   "tick": 13,
+   "commands": []
+  },
+  {
+   "tick": 14,
+   "commands": []
+  },
+  {
+   "tick": 15,
+   "commands": []
+  },
+  {
+   "tick": 16,
+   "commands": []
+  },
+  {
+   "tick": 17,
+   "commands": []
+  },
+  {
+   "tick": 18,
+   "commands": []
+  },
+  {
+   "tick": 19,
+   "commands": []
+  },
+  {
+   "tick": 20,
+   "commands": []
+  },
+  {
+   "tick": 21,
+   "commands": []
+  },
+  {
+   "tick": 22,
+   "commands": []
+  },
+  {
+   "tick": 23,
+   "commands": []
+  },
+  {
+   "tick": 24,
+   "commands": []
+  },
+  {
+   "tick": 25,
+   "commands": []
+  },
+  {
+   "tick": 26,
+   "commands": []
+  },
+  {
+   "tick": 27,
+   "commands": []
+  },
+  {
+   "tick": 28,
+   "commands": []
+  },
+  {
+   "tick": 29,
+   "commands": []
+  },
+  {
+   "tick": 30,
+   "commands": []
+  },
+  {
+   "tick": 31,
+   "commands": []
+  },
+  {
+   "tick": 32,
+   "commands": []
+  },
+  {
+   "tick": 33,
+   "commands": []
+  },
+  {
+   "tick": 34,
+   "commands": []
+  },
+  {
+   "tick": 35,
+   "commands": [
+    [
+     "key_down",
+     31
+    ]
+   ]
+  },
+  {
+   "tick": 36,
+   "commands": []
+  },
+  {
+   "tick": 37,
+   "commands": []
+  },
+  {
+   "tick": 38,
+   "commands": []
+  },
+  {
+   "tick": 39,
+   "commands": []
+  },
+  {
+   "tick": 40,
+   "commands": []
+  },
+  {
+   "tick": 41,
+   "commands": []
+  },
+  {
+   "tick": 42,
+   "commands": []
+  },
+  {
+   "tick": 43,
+   "commands": []
+  },
+  {
+   "tick": 44,
+   "commands": []
+  },
+  {
+   "tick": 45,
+   "commands": []
+  },
+  {
+   "tick": 46,
+   "commands": []
+  },
+  {
+   "tick": 47,
+   "commands": []
+  },
+  {
+   "tick": 48,
+   "commands": []
+  },
+  {
+   "tick": 49,
+   "commands": []
+  },
+  {
+   "tick": 50,
+   "commands": [
+    [
+     "key_up",
+     31
+    ]
+   ]
+  },
+  {
+   "tick": 51,
+   "commands": []
+  },
+  {
+   "tick": 52,
+   "commands": []
+  },
+  {
+   "tick": 53,
+   "commands": []
+  },
+  {
+   "tick": 54,
+   "commands": []
+  },
+  {
+   "tick": 55,
+   "commands": []
+  }
+ ]
+}

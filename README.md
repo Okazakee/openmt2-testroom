@@ -19,9 +19,10 @@ tested revisions, base commits and the reproduction procedure are in
 | `pack/testroom/tile.tga` | synthetic 64x64 checker texture |
 | `pack/testroom/model.gr2`, `pack/testroom/anim_quad.gr2` | synthetic GR2 assets: static quad, animated quad (2-bone skeleton, position track) |
 | `pack/testroom/e07_actor.gr2`, `e07_actor_idle.gr2`, `e07_actor_move.gr2` | E07 3C actor: base model + two single-clip animations (keys 0 idle, 1 move), 2-bone skeleton, upright quad |
-| `pack/testroom/sequences/e07_smoke.json` | E07 replay smoke sequence (Stage A; Stage B adds the four `c3_*` sequences) |
+| `pack/testroom/sequences/e07_smoke.json` | E07 replay hook smoke sequence |
+| `pack/testroom/sequences/c3_{move,camera,anim,interactive}.json` | the four automated 3C scenarios (Stage B; read-only pack mount, listed in the manifest) |
 | `tools/make_synthetic_gr2.py`, `tools/make_animated_gr2.py`, `tools/make_actor_gr2.py` | their generators (`--check` verifies the committed asset) |
-| `e06_testroom.py` | the driver: `run` / `accept` / `selftest` |
+| `e06_testroom.py` | the driver: `run` / `accept` / `selftest`, plus the four `c3_*` scenarios and `selftest-c3` when named explicitly |
 | `run_testroom.sh` | thin wrapper: `run_testroom.sh run [scenario…]` |
 | `run_testroom_3c.sh` | E07 3C scene launcher: interactive mode on the desktop, or `--replay <sequence>` |
 | `goldens/<scenario>.png`, `goldens/SHA256SUMS` | the nine original accepted golden frames (1024x768 RGB), captured from the synthetic scenes |
@@ -186,14 +187,15 @@ Launch (manual, real session):
   cleared between the 2D background and the 3D pass, 2D HUD legend only in
   interactive mode. The E06 `FrameClear` is untouched.
 
-### Sequence schema (`e07-3c-replay-1`, Stage A contract)
+### Sequence schema (`e07-3c-replay-1`, Stage B contract)
 
 ```json
 {
   "schema": "e07-3c-replay-1",
-  "sequence": "name",
+  "sequence": "c3_move",
+  "doc": "what this sequence exercises",
   "dt": 0.03333333333333333,
-  "captures": [{"tick": 10, "name": "shot.tga"}],
+  "captures": [{"tick": 10, "id": "walk_done", "name": "c3_move_walk.tga"}],
   "ticks": [{"tick": 0, "commands": [["key_down", 17], ["mouse_move", 512, 384]]}]
 }
 ```
@@ -202,9 +204,45 @@ Commands: `key_down`/`key_up` (DIK code 0..255), `mouse_move`,
 `mouse_left_down`, `mouse_left_up` (x 0..1023, y 0..767), `focus_lost`.
 One sequence tick = one update/render pair; after the last sequence tick the
 scene runs one terminal tick and exits one frame later (so a capture armed on
-the terminal tick is written). Steps are clamped to 0..1023 / 0..767, capture
-names must be relative `.tga` basenames, unknown commands, a wrong schema, a
-dt other than 1/30 s or a missing sequence fail closed.
+the terminal tick is written).
+
+Failure policy (all before the first frame, exit 1, no window):
+`sequence` must equal the file basename, ticks are 0..N-1 in order, every
+command is validated (arity, int type, range), and a stateful pass over the
+whole sequence refuses a repeated `key_down`, a `key_up` for a key that is not
+held, two edges for the same key in one tick, a second button down while
+dragging or a button up that was never pressed (`focus_lost` clears the held
+set and the drag, so a later `key_up` for it is refused too). Capture names
+must be relative `.tga` basenames (unique), ids are required, capture ticks
+are ordered. The pack manifest lists the committed sequences
+(`sequences = ...`); `ci/pack.SHA256SUMS` carries their hashes. The pack entry
+is embedded by the client in a triple-quoted string literal when it is loaded,
+so a backslash escape in `testroom.py` is expanded before compilation: use
+`chr(10)`, not `"\n"`.
+
+### Trace (`e07-3c-trace-1`, `$RUN_DIR/state/<scenario>.json`)
+
+Every replay run writes a deterministic trace next to the captures: schema
+version, scenario, relative sequence id + sha256, fixed dt, framebuffer,
+per-tick records (ordered dispatched commands and the edges the window
+callbacks observed, pointer, held set, drag, actor x/y/z/yaw/speed, the engine
+world-matrix transform from `grpThing.GetPosition/GetRotation`, attempted vs
+applied motion, collision contacts, clip key and requested/observed local
+time, requested camera tuple and observed eye/target plus the one-frame target
+lag), counts (updates/renders/captures/dispatched), the capture schedule,
+named assertions (expected/actual/tolerance/pass) and the exit reason. No
+timestamps, host paths or FPS: backend/package/present diagnostics stay in the
+driver's evidence metadata. The trace is written from inside the final
+`OnRender` callback, so a failed assertion is a script callback failure
+(client exit code 3) and the trace is already on disk.
+
+Named scene assertions (all required by the driver): `framebuffer_dims`,
+`camera_lag_target`, `camera_readback`, `actor_transform_getter`,
+`dispatch_observed_edges`, `local_time_progression`, `local_time_offset`,
+`zero_motion_when_idle`, `clip_follows_motion`, `no_penetration`,
+`contacts_match_clamping`, `camera_limits`, `replay_counts`,
+`capture_schedule`. An unsupported observation is reported as
+`{"supported": false}` with null values, distinct from a measured value.
 
 ### Manual vs automated
 
@@ -213,8 +251,25 @@ dt other than 1/30 s or a missing sequence fail closed.
   Xvfb). HUD legend and live state line are part of this mode.
 - **Automated:** replay mode, driven by a sequence; N ticks, captures through
   `app.Screenshot` into `<run_dir>/captures`, exit 0, no HUD, no wall clock.
-  Stage A commits one smoke sequence; the four `c3_*` scenarios, their
-  assertions, traces, goldens and CI selection land in Stage B.
+  The four `c3_*` scenarios (`c3_move`, `c3_camera`, `c3_anim`,
+  `c3_interactive`) are committed under `pack/testroom/sequences/`; the driver
+  (`e06_testroom.py`) runs them only when they are named explicitly (they are
+  not in the default E06 CI list) and validates the trace, an independent
+  kinematic model, the hand-derived named checkpoints, the capture alignment
+  and the rendered frames. `--candidate` runs them before the goldens exist.
+  `e06_testroom.py selftest-c3` holds their negative controls (dropped
+  movement event, suppressed actor draw, frozen pose, accept refusals, missing
+  and stale trace); the E06 `selftest` and its BREAK/MUTATE knobs are
+  unchanged.
+- **Negative controls (scene, never set by the driver for a real run):**
+  `OPENMT2_E07_BREAK=1` drops the first dispatched movement `key_down`
+  (dispatch/state failure, trace records the drop), `OPENMT2_E07_MUTATE=draw`
+  skips the actor draw and `OPENMT2_E07_MUTATE=pose` never binds a motion (the
+  state stays valid, the targeted image check fails).
+- **Replay pointer:** the host SDL pointer is written into the window manager
+  every frame, so in replay mode the pointer of record is the one the
+  sequence's mouse command produced (sampled right after the dispatch);
+  interactive mode keeps polling `wndMgr.GetMousePosition()` every tick.
 
 ### Host requirements and offline limits
 

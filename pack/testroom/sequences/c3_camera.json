@@ -1,0 +1,382 @@
+{
+ "schema": "e07-3c-replay-1",
+ "sequence": "c3_camera",
+ "doc": "E07 c3_camera: hover (no orbit), left-drag orbit -52.5 and pitch +25, release then hover again, move on both axes (W+D), Q rotate -15, R to the pitch limit 70, zoom out 10 ticks, zoom in 5 ticks.",
+ "dt": 0.03333333333333333,
+ "captures": [
+  {
+   "tick": 2,
+   "id": "hover",
+   "name": "c3_camera_hover.tga"
+  },
+  {
+   "tick": 5,
+   "id": "orbit",
+   "name": "c3_camera_orbit.tga"
+  },
+  {
+   "tick": 8,
+   "id": "orbit_pitch",
+   "name": "c3_camera_orbit_pitch.tga"
+  },
+  {
+   "tick": 21,
+   "id": "moved",
+   "name": "c3_camera_moved.tga"
+  },
+  {
+   "tick": 27,
+   "id": "turn",
+   "name": "c3_camera_turn.tga"
+  },
+  {
+   "tick": 61,
+   "id": "zoom",
+   "name": "c3_camera_zoom.tga"
+  }
+ ],
+ "ticks": [
+  {
+   "tick": 0,
+   "commands": []
+  },
+  {
+   "tick": 1,
+   "commands": [
+    [
+     "mouse_move",
+     300,
+     240
+    ]
+   ]
+  },
+  {
+   "tick": 2,
+   "commands": []
+  },
+  {
+   "tick": 3,
+   "commands": [
+    [
+     "mouse_left_down",
+     512,
+     384
+    ]
+   ]
+  },
+  {
+   "tick": 4,
+   "commands": [
+    [
+     "mouse_move",
+     362,
+     384
+    ]
+   ]
+  },
+  {
+   "tick": 5,
+   "commands": []
+  },
+  {
+   "tick": 6,
+   "commands": [
+    [
+     "mouse_move",
+     362,
+     484
+    ]
+   ]
+  },
+  {
+   "tick": 7,
+   "commands": [
+    [
+     "mouse_left_up",
+     362,
+     484
+    ]
+   ]
+  },
+  {
+   "tick": 8,
+   "commands": [
+    [
+     "mouse_move",
+     262,
+     584
+    ]
+   ]
+  },
+  {
+   "tick": 9,
+   "commands": [
+    [
+     "key_down",
+     17
+    ],
+    [
+     "key_down",
+     32
+    ]
+   ]
+  },
+  {
+   "tick": 10,
+   "commands": []
+  },
+  {
+   "tick": 11,
+   "commands": []
+  },
+  {
+   "tick": 12,
+   "commands": []
+  },
+  {
+   "tick": 13,
+   "commands": []
+  },
+  {
+   "tick": 14,
+   "commands": []
+  },
+  {
+   "tick": 15,
+   "commands": []
+  },
+  {
+   "tick": 16,
+   "commands": []
+  },
+  {
+   "tick": 17,
+   "commands": []
+  },
+  {
+   "tick": 18,
+   "commands": []
+  },
+  {
+   "tick": 19,
+   "commands": [
+    [
+     "key_up",
+     17
+    ],
+    [
+     "key_up",
+     32
+    ]
+   ]
+  },
+  {
+   "tick": 20,
+   "commands": []
+  },
+  {
+   "tick": 21,
+   "commands": []
+  },
+  {
+   "tick": 22,
+   "commands": [
+    [
+     "key_down",
+     16
+    ]
+   ]
+  },
+  {
+   "tick": 23,
+   "commands": []
+  },
+  {
+   "tick": 24,
+   "commands": []
+  },
+  {
+   "tick": 25,
+   "commands": []
+  },
+  {
+   "tick": 26,
+   "commands": []
+  },
+  {
+   "tick": 27,
+   "commands": [
+    [
+     "key_up",
+     16
+    ]
+   ]
+  },
+  {
+   "tick": 28,
+   "commands": [
+    [
+     "key_down",
+     19
+    ]
+   ]
+  },
+  {
+   "tick": 29,
+   "commands": []
+  },
+  {
+   "tick": 30,
+   "commands": []
+  },
+  {
+   "tick": 31,
+   "commands": []
+  },
+  {
+   "tick": 32,
+   "commands": []
+  },
+  {
+   "tick": 33,
+   "commands": []
+  },
+  {
+   "tick": 34,
+   "commands": []
+  },
+  {
+   "tick": 35,
+   "commands": []
+  },
+  {
+   "tick": 36,
+   "commands": []
+  },
+  {
+   "tick": 37,
+   "commands": []
+  },
+  {
+   "tick": 38,
+   "commands": []
+  },
+  {
+   "tick": 39,
+   "commands": []
+  },
+  {
+   "tick": 40,
+   "commands": []
+  },
+  {
+   "tick": 41,
+   "commands": []
+  },
+  {
+   "tick": 42,
+   "commands": []
+  },
+  {
+   "tick": 43,
+   "commands": [
+    [
+     "key_up",
+     19
+    ]
+   ]
+  },
+  {
+   "tick": 44,
+   "commands": [
+    [
+     "key_down",
+     12
+    ]
+   ]
+  },
+  {
+   "tick": 45,
+   "commands": []
+  },
+  {
+   "tick": 46,
+   "commands": []
+  },
+  {
+   "tick": 47,
+   "commands": []
+  },
+  {
+   "tick": 48,
+   "commands": []
+  },
+  {
+   "tick": 49,
+   "commands": []
+  },
+  {
+   "tick": 50,
+   "commands": []
+  },
+  {
+   "tick": 51,
+   "commands": []
+  },
+  {
+   "tick": 52,
+   "commands": []
+  },
+  {
+   "tick": 53,
+   "commands": []
+  },
+  {
+   "tick": 54,
+   "commands": [
+    [
+     "key_up",
+     12
+    ]
+   ]
+  },
+  {
+   "tick": 55,
+   "commands": [
+    [
+     "key_down",
+     13
+    ]
+   ]
+  },
+  {
+   "tick": 56,
+   "commands": []
+  },
+  {
+   "tick": 57,
+   "commands": []
+  },
+  {
+   "tick": 58,
+   "commands": []
+  },
+  {
+   "tick": 59,
+   "commands": []
+  },
+  {
+   "tick": 60,
+   "commands": [
+    [
+     "key_up",
+     13
+    ]
+   ]
+  },
+  {
+   "tick": 61,
+   "commands": []
+  }
+ ]
+}
