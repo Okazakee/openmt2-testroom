@@ -80,6 +80,14 @@ python3 -c 'import PIL' 2>/dev/null || die "Pillow (PIL) is not importable by py
 [ -d "$STDLIB" ] || die "CPython 2.7 stdlib not found: $STDLIB (set E06_STDLIB)"
 [ -d "$PACK" ] || die "pack folder not found: $PACK (E06_HARNESS=$HARNESS)"
 [ -d "$RUNTIME" ] || die "runtime libs not found: $RUNTIME (set E06_RUNTIME or check OPENMT2_ROOT=$ROOT)"
+# pack manifest + fixture checksums are verified before launch (P4)
+for k in version host entry; do
+  grep -qE "^[[:space:]]*$k[[:space:]]*=" "$PACK/testroom/manifest" 2>/dev/null \
+    || die "pack manifest $PACK/testroom/manifest is missing '$k'"
+done
+[ -f "$HARNESS/ci/pack.SHA256SUMS" ] || die "pack checksum manifest missing: $HARNESS/ci/pack.SHA256SUMS"
+( cd "$PACK" && sha256sum -c --quiet "$HARNESS/ci/pack.SHA256SUMS" ) \
+  || die "pack files do not match $HARNESS/ci/pack.SHA256SUMS"
 
 if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
   die "no display server in this session (WAYLAND_DISPLAY and DISPLAY are empty).

@@ -1,0 +1,51 @@
+# E07 P4 — devkit-headless build lock (single source for the derived image).
+#
+# The image is derived locally from the devkit base; it is never pushed.
+# Recipe identity = sha256(devkit-headless.Dockerfile + this lock); the base
+# manifest digest, the Debian snapshot date and the exact package versions are
+# all recorded here and mirrored into /etc/openmt2/build-info in the image.
+#
+# base: ghcr.io/open-mt2/devkit:latest at the pinned manifest digest
+#       (docker buildx imagetools inspect ghcr.io/open-mt2/devkit:latest)
+# snapshot: unsigned-suite-proof signed sources at a fixed date; the archives
+#       are immutable, so apt's expired Valid-Until is disabled for them while
+#       signature verification stays on (debian-archive-keyring).
+# rebuild: network needed (snapshot.debian.org + a pull of the base digest if
+#       it is not in the local store); offline rebuilds need a retained base
+#       plus the full dependency closure or a local mirror (see REPRODUCE.md).
+
+base_digest=sha256:eed6a064a30f63a6e94719fba74879e3e998bfbc61280c8fc4b1eec3543c0492
+platform=linux/amd64
+snapshot_date=20261227T000000Z
+
+[packages]
+# headless runtime (E06 M4)
+xvfb=2:21.1.7-3+deb12u13
+fontconfig=2.14.1-4
+fonts-noto-core=20201225-1
+fonts-liberation=1:1.07.4-11
+python3-pil=9.4.0-1.1+deb12u1
+libfreetype6=2.12.1+dfsg-5+deb12u4
+# EGL / GLES / GL / GLX runtime (Pono F-10)
+libglvnd0=1.6.0-1
+libegl1=1.6.0-1
+libegl-mesa0=22.3.6-1+deb12u2
+libgles2=1.6.0-1
+libgl1=1.6.0-1
+libglx0=1.6.0-1
+libglx-mesa0=22.3.6-1+deb12u2
+libopengl0=1.6.0-1
+libgl1-mesa-dri=22.3.6-1+deb12u2
+# Wayland client runtime (declared for interactive window checks)
+libwayland-client0=1.21.0-1
+libwayland-egl1=1.21.0-1
+libxkbcommon0=1.5.0-1
+libsdl2-2.0-0=2.26.5+dfsg-1
+# Vulkan loader / ICD / validation
+libvulkan1=1.3.239.0-1
+mesa-vulkan-drivers=22.3.6-1+deb12u2
+vulkan-validationlayers=1.3.239.0-2
+vulkan-tools=1.3.239.0+dfsg1-1
+# client build extras (pinned with the runtime so the image can build and run)
+libvulkan-dev=1.3.239.0-1
+glslc=2023.2-1

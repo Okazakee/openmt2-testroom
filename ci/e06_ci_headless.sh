@@ -195,10 +195,18 @@ if [ "${E06_HEADLESS_INNER:-}" != 1 ]; then
     done
   fi
 
-  if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-    echo "e06_ci_headless: building $IMAGE from $DOCKERFILE"
-    docker build -f "$DOCKERFILE" -t "$IMAGE" "$CI_DIR" || exit 2
+  # P4: the run path never builds or pulls. The image must be preloaded and
+  # its recipe key (sha256 of Dockerfile + lock) must match this checkout;
+  # online provisioning is ci/build_headless_image.sh, run explicitly.
+  if ! bash "$CI_DIR/build_headless_image.sh" --check >/dev/null 2>&1; then
+    bash "$CI_DIR/build_headless_image.sh" --check >&2 || true
+    die "refusing to run with a missing or stale headless image $IMAGE (build online with: bash $CI_DIR/build_headless_image.sh)"
   fi
+  RECIPE_KEY=$(bash "$CI_DIR/build_headless_image.sh" --print-key)
+  IMAGE_ID=$(docker image inspect -f '{{.Id}}' "$IMAGE")
+  IMAGE_REPO_DIGEST=$(docker image inspect -f '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}' "$IMAGE" 2>/dev/null || true)
+  BASE_DIGEST=$(sed -n 's/^base_digest=//p' "$CI_DIR/devkit-headless.lock" | head -1)
+  SNAPSHOT_DATE=$(sed -n 's/^snapshot_date=//p' "$CI_DIR/devkit-headless.lock" | head -1)
   cname="e06-m4-headless-${label}-$$"
   cleanup() { docker rm -f "$cname" >/dev/null 2>&1 || true; }
   trap cleanup EXIT
@@ -290,6 +298,11 @@ if [ "${E06_HEADLESS_INNER:-}" != 1 ]; then
     -e E06_RUN_ID="$RUN_ID" \
     -e E06_HEADLESS_INNER=1 \
     -e E06_HEADLESS_IMAGE="$IMAGE" \
+    -e E07_RECIPE_KEY="$RECIPE_KEY" \
+    -e E07_IMAGE_ID="$IMAGE_ID" \
+    -e E07_IMAGE_REPO_DIGEST="$IMAGE_REPO_DIGEST" \
+    -e E07_BASE_DIGEST="$BASE_DIGEST" \
+    -e E07_SNAPSHOT_DATE="$SNAPSHOT_DATE" \
     "${env_args[@]}" \
     --entrypoint bash \
     "$IMAGE" \
@@ -430,12 +443,32 @@ else
 fi
 
 echo "== e06_ci_headless label=$label display=$DISPLAY xvfb_pid=$XVFB_PID offline=$offline_mode"
+
+# runtime/EGL/GL/GLES/Vulkan declaration probe (P4): NEEDED/ldd inventory of
+# the built binary, pinned package inventory, renderer/tool versions, effective
+# fonts, runtime and embedded Python hashes, and the SDL window probe for GL,
+# GLES (EGL) and Vulkan. Fail closed before any test runs (exit 2).
+RUNTIME_LINE=
+if rp_out=$(CI_DIR="$CI_DIR" bash "$HARNESS_CI/runtime_probe.sh" 2>&1); then
+  RUNTIME_LINE=$(printf '%s\n' "$rp_out" | grep -E '^runtime_probe: ' | tail -1)
+else
+  echo "e06_ci_headless: runtime probe failed - refusing to run" >&2
+  echo "$rp_out" >&2
+  exit 2
+fi
+
 bash "$HARNESS_CI/e06_ci.sh" --label "$label" "${offline_args[@]}" "$@"
 rc=$?
 
 meta_block() {
   echo "--- headless (e06_ci_headless.sh) ---"
   echo "headless_image: ${E06_HEADLESS_IMAGE:-unknown}"
+  echo "headless_image_id: ${E07_IMAGE_ID:-unknown}"
+  echo "headless_image_repo_digest: ${E07_IMAGE_REPO_DIGEST:-<none: local build>}"
+  echo "headless_recipe_key: ${E07_RECIPE_KEY:-unknown}"
+  echo "headless_base_digest: ${E07_BASE_DIGEST:-unknown}"
+  echo "headless_snapshot_date: ${E07_SNAPSHOT_DATE:-unknown}"
+  echo "$RUNTIME_LINE"
   echo "headless_xvfb: $DISPLAY_NUM screen=$SCREEN -nolisten tcp -ac (container tmpfs only)"
   echo "headless_video: DISPLAY=$DISPLAY WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-<unset>} SDL_VIDEODRIVER=${SDL_VIDEODRIVER:-<unset>}"
   echo "headless_offline: $offline_mode"
@@ -455,6 +488,7 @@ meta_block() {
 meta_block > "$E06_RUN_DIR/headless_meta.txt" 2>&1 || true
 if [ -n "$ART" ] && [ -d "$ART" ]; then
   [ -f "$XVFB_LOG" ] && cp -f "$XVFB_LOG" "$ART/xvfb.log"
+  [ -f "$E06_RUN_DIR/runtime_probe.txt" ] && cat "$E06_RUN_DIR/runtime_probe.txt" >> "$ART/env.txt"
   meta_block >> "$ART/env.txt"
   (cd "$ART" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS 2>/dev/null) || true
 fi

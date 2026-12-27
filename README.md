@@ -82,16 +82,73 @@ unvalidated frame.
 ## Headless CI (E06 M4, owner option B)
 
 No display session is needed: the client runs under Xvfb inside a locally built
-derived devkit image (`ci/devkit-headless.Dockerfile`, tag
-`openmt2-devkit-headless:local`, never pushed). The client is not modified: SDL
-picks its normal x11 video driver because the wrapper sets `DISPLAY` and unsets
-`WAYLAND_DISPLAY`.
+derived devkit image (`ci/devkit-headless.Dockerfile` + `ci/devkit-headless.lock`,
+tag `openmt2-devkit-headless:local`, never pushed). The client is not modified:
+SDL picks its normal x11 video driver because the wrapper sets `DISPLAY` and
+unsets `WAYLAND_DISPLAY`.
+
+The image is pinned and built **only** by an explicit online provisioning step;
+the test wrapper never builds or pulls and refuses a missing or stale image:
 
 ```bash
-bash projects/e06-testroom/ci/e06_ci_headless.sh gl      # builds the image if missing
+bash projects/e06-testroom/ci/build_headless_image.sh   # online: snapshot.debian.org + base digest
+bash projects/e06-testroom/ci/e06_ci_headless.sh gl      # offline run of the verified preloaded image
 bash projects/e06-testroom/ci/e06_ci_headless.sh vk --artifacts ~/openmt2/out-vk
 bash projects/e06-testroom/ci/e06_ci_headless.sh gles
 ```
+
+Pinned build inputs (`ci/devkit-headless.lock`, single source):
+
+- base `ghcr.io/open-mt2/devkit@sha256:eed6a064a30f63a6e94719fba74879e3e998bfbc61280c8fc4b1eec3543c0492`
+  (manifest RepoDigest, platform `linux/amd64`; the local config ID is not used);
+- Debian snapshot sources at `20261227T000000Z` for `bookworm` and
+  `bookworm-security` (signed by `debian-archive-keyring`; apt's expired
+  `Valid-Until` is disabled for these immutable sources only, signature
+  verification stays on), every explicit package at an exact version;
+- client build extras `libvulkan-dev` + `glslc` pinned with the runtime.
+- EGL / GLES / GL / GLX runtime declared and pinned: `libglvnd0`, `libegl1`,
+  `libegl-mesa0`, `libgles2`, `libgl1`, `libglx0`, `libglx-mesa0`,
+  `libopengl0`, `libgl1-mesa-dri`; Vulkan `libvulkan1`, `mesa-vulkan-drivers`
+  (lavapipe ICD), `vulkan-validationlayers`, `vulkan-tools`; Wayland client
+  `libwayland-client0`, `libwayland-egl1`, `libxkbcommon0`, `libsdl2-2.0-0`.
+
+Recipe identity = `sha256(devkit-headless.Dockerfile + devkit-headless.lock)`
+(image label `org.openmt2.recipe-key`, `/etc/openmt2/build-info`). The wrapper
+checks it before every run (exit 2 on mismatch). `env.txt` records the derived
+image ID (RepoDigest only if present — a local build is never pushed, so its
+RepoDigests entry is a local content-store reference), the recipe key, the base
+digest and the snapshot date.
+
+Every headless run also executes `ci/runtime_probe.sh` in the container before
+the tests (fail closed, exit 2): NEEDED/`ldd` inventory of the built binary
+(any `not found` fails), pinned-package inventory hash and mismatch count
+against `/etc/openmt2/packages.lock`, renderer/tool versions (Mesa, Xvfb,
+Vulkan loader/validation/tools, SDL, FreeType, Pillow, Python, gcc, glslc),
+effective fonts (`fc-match Arial|sans-serif|monospace` + file hash), runtime
+library and embedded Python/stdlib hashes, and `ci/e07_sdl_probe.c` compiled in
+the container to create a real SDL window and context and present frames for
+GL, GLES (SDL default and explicit EGL), and Vulkan — logging the actual video
+driver, API/provider, renderer and present counts (`ldd` cannot prove EGL
+vendor/ICD discovery). The probe summary line is `runtime_probe: gl=.. gles=..
+gles_egl=.. vk=.. ldd_not_found=0 pinned_mismatch=0 verdict=PASS`.
+
+Online vs offline: online provisioning is `ci/build_headless_image.sh` plus
+cloning/building the client binaries and the runtime libs; offline execution
+uses that preloaded image and the provisioned binaries/runtime with no implicit
+build or pull (`--network none` container). Offline **rebuilds** are not
+supported by the wrapper: the snapshot sources need network, so an offline
+rebuild requires a retained base image (by digest) plus the full apt/build
+dependency closure or an equivalent local mirror. Rebuilds never refresh
+goldens.
+
+Host runtime requirements for a desktop-session check (real window, no forced
+SDL driver): a working Wayland or X11 session (`XDG_RUNTIME_DIR` +
+`WAYLAND_DISPLAY`, or `DISPLAY` + `XAUTHORITY`), SDL2 runtime (image: 2.26.5;
+the build host carried 2.32.x), Mesa 22.3.6 providers (`libgl1-mesa-dri`,
+`libglx-mesa0`, `libegl-mesa0`, lavapipe `mesa-vulkan-drivers`), the Vulkan
+loader `libvulkan1`, fontconfig with Noto Sans + Liberation fonts, and the
+client binary's NEEDED list (FreeType, fontconfig, libzip, liblzo2, libOpenGL
+or libGLESv2/libvulkan per backend, SDL2, embedded CPython 2.7).
 
 Per backend label the wrapper maps to the canonical build and its own run dir
 `test-results/e06-m4-<label>-headless`, and sets the backend env (`vk`:
@@ -144,7 +201,11 @@ inside a protected read-only tree (e.g. the harness checkout).
 
 | File | What |
 |---|---|
-| `ci/devkit-headless.Dockerfile` | derived devkit image: xvfb, fontconfig, fonts-noto-core, fonts-liberation, python3-pil, libvulkan1, mesa-vulkan-drivers, vulkan-validationlayers, vulkan-tools |
+| `ci/devkit-headless.Dockerfile` | derived devkit image: pinned base digest + dated Debian snapshot sources; package list read from the lock |
+| `ci/devkit-headless.lock` | pinned build inputs: base manifest digest, platform, Debian snapshot date, exact package pins (single source) |
+| `ci/build_headless_image.sh` | online provisioning of the derived image; `--check` verifies the preloaded image's recipe key (no network) |
+| `ci/runtime_probe.sh`, `ci/e07_sdl_probe.c` | in-container EGL/GL/GLES/Vulkan declaration evidence and real SDL window probe |
+| `ci/pack.SHA256SUMS` | pack fixture checksums verified by `e06_ci.sh` before launch |
 | `ci/e06_ci_headless.sh` | headless wrapper: host -> docker container -> Xvfb -> `ci/e06_ci.sh` |
 | `ci/e06_ci.sh` | CI entry point (selftest + scenario suite + optional artifacts) |
 | `ci/e06_artifacts.py` | artifact/contact-sheet collector used by `e06_ci.sh --artifacts` |

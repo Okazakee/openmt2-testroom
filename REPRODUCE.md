@@ -147,15 +147,38 @@ headless runner only reads the binary, so no `chown` is needed.
 
 ## 6. Headless image and test suite
 
+The headless image is pinned by `ci/devkit-headless.lock` (base manifest
+digest `ghcr.io/open-mt2/devkit@sha256:eed6a064a30f63a6e94719fba74879e3e998bfbc61280c8fc4b1eec3543c0492`,
+platform `linux/amd64`, Debian snapshot sources at `20261227T000000Z` for
+`bookworm` + `bookworm-security`, exact versions for every explicit package,
+including the EGL/GLES/GL/GLX/Vulkan runtime and the `libvulkan-dev`/`glslc`
+build extras). Build it online, once; the test wrapper never builds or pulls
+and refuses a missing or stale image (recipe key = sha256(Dockerfile + lock)):
+
 ```bash
 cd "$ROOT/projects/e06-testroom"
-docker build -f ci/devkit-headless.Dockerfile -t openmt2-devkit-headless:local ci
+bash ci/build_headless_image.sh            # online: snapshot.debian.org + base digest
 # or another tag: export E06_HEADLESS_IMAGE=my-headless:local
 
 for label in gl vk gles; do
   OPENMT2_ROOT="$ROOT" bash ci/e06_ci_headless.sh "$label"
 done
 ```
+
+`env.txt` records the derived image ID, recipe key, base digest, snapshot date,
+the pinned-package inventory hash and mismatch count, renderer/tool versions
+(Mesa, Xvfb, Vulkan loader/validation, SDL, FreeType, Pillow, Python), effective
+fonts (`fc-match` + file hashes), runtime and embedded Python/stdlib hashes,
+the binary's NEEDED/`ldd` inventory, and the `runtime_probe` SDL window results
+for GL, GLES (default and explicit EGL) and Vulkan. The wrapper also verifies
+`ci/pack.SHA256SUMS` and the pack manifest before launch.
+
+Offline execution vs online provisioning: a run uses only the preloaded verified
+image, the provisioned client binary and runtime libs — no build, no pull
+(container `--network none`). Offline **rebuilds** need a retained base image
+by digest plus the full apt/build dependency closure or a local snapshot
+mirror; the snapshot sources themselves require network. A rebuild never
+refreshes goldens.
 
 `ci/e06_ci_headless.sh` runs `docker run --rm --user $(id -u):$(id -g)
 --network none --read-only --tmpfs /tmp -v "$ROOT:/workspace/openmt2:ro"`
