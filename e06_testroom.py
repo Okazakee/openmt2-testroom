@@ -102,6 +102,9 @@ EXPECTATIONS = {
 # scenarios and malformed samples/regions fail before anything runs.
 EXPECTATION_KEYS = frozenset(("min_colors", "max_colors", "samples", "regions"))
 FRAME_W, FRAME_H = 1024, 768   # pinned capture dimensions (1024x768 RGB)
+# E07 D3: the client confines the E06 capture hook to a relative .tga basename
+# under <run_dir>/captures (OPENMT2_TESTROOM_RUN_DIR).
+CAPTURE_DIR = "captures"
 
 
 def _is_int(v):
@@ -181,10 +184,42 @@ def validate_expectations(expectations=None, scenarios=None):
     return errors
 
 
+def validate_run_dir(run_dir=None):
+    """Validate the run directory handed to the client (E07 D3).
+
+    The client writes the capture as a relative .tga basename under
+    <run_dir>/captures, where run_dir is OPENMT2_TESTROOM_RUN_DIR.  The driver
+    only hands out an absolute, existing, real directory (never a symlink,
+    never / or $HOME) whose capture directory is not a symlink or a file.
+    Returns an error string, or None when the directory is valid.
+    """
+    rd = RUN_DIR if run_dir is None else Path(run_dir)
+    if not rd.is_absolute():
+        return "run dir is not an absolute path: %s" % rd
+    if rd.is_symlink():
+        return "run dir is a symlink: %s" % rd
+    if not rd.is_dir():
+        return "run dir does not exist or is not a directory: %s" % rd
+    if rd == Path("/") or rd == Path.home():
+        return "refusing broad run dir: %s" % rd
+    cap = rd / CAPTURE_DIR
+    if cap.is_symlink():
+        return "capture dir is a symlink: %s" % cap
+    if cap.exists() and not cap.is_dir():
+        return "capture path is not a directory: %s" % cap
+    return None
+
+
 def prepare():
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     (RUN_DIR / "frames").mkdir(exist_ok=True)
     (RUN_DIR / "logs").mkdir(exist_ok=True)
+    problem = validate_run_dir()
+    if problem:
+        sys.exit("e06_testroom: %s" % problem)
+    # the client creates <run_dir>/captures itself; the driver only makes sure
+    # it is a real directory before a run starts
+    (RUN_DIR / CAPTURE_DIR).mkdir(exist_ok=True)
     if not LIB_REAL.exists():
         sys.exit("missing CPython 2.7 stdlib at %s (E06_STDLIB)" % LIB_REAL)
     for name, target in (("openmt2", BUILD), ("pack", PACK), ("runtime", RUNTIME)):
@@ -247,8 +282,18 @@ def check_expectations(name, png):
 
 def run_scenario(name, accept=False):
     from PIL import Image
-    shot = RUN_DIR / (name + ".tga")
-    if shot.exists():
+    problem = validate_run_dir()
+    if problem:
+        print("e06_testroom: %s" % problem, file=sys.stderr)
+        return {"scenario": name, "exit_code": -1, "timed_out": False, "seconds": 0.0,
+                "screenshot": None, "script_errors": [], "callback_failures": [],
+                "assertions": {"ok": False, "problems": [problem], "samples": []},
+                "ok": False, "error": problem}
+    # E07 D3 contract: a RELATIVE capture name, written by the client under
+    # <run_dir>/captures inside the validated run dir (never an absolute path).
+    shot_name = name + ".tga"
+    shot = RUN_DIR / CAPTURE_DIR / shot_name
+    if shot.is_symlink() or shot.exists():
         shot.unlink()
     log = RUN_DIR / "logs" / (name + ".log")
     env = dict(os.environ)
@@ -257,7 +302,8 @@ def run_scenario(name, accept=False):
         "OPENMT2_TESTROOM": "1",
         "OPENMT2_PYTHON_STDLIB": str(LIB_REAL),
         "OPENMT2_TESTROOM_SCENARIO": name,
-        "OPENMT2_TESTROOM_SHOT": str(shot),
+        "OPENMT2_TESTROOM_RUN_DIR": str(RUN_DIR),
+        "OPENMT2_TESTROOM_SHOT": shot_name,
     })
     started = time.time()
     timed_out = False
@@ -286,6 +332,7 @@ def run_scenario(name, accept=False):
         Image.open(shot).convert("RGB").save(png)
         colors = Image.open(png).convert("RGB").getcolors(maxcolors=1 << 24) or []
         res["screenshot"] = {"png": str(png), "bytes": shot.stat().st_size,
+                             "capture": "%s/%s" % (CAPTURE_DIR, shot_name),
                              "distinct_colors": len(colors)}
         problems, samples = check_expectations(name, png)
         res["assertions"] = {"ok": not problems, "problems": problems,

@@ -28,9 +28,11 @@ tested revisions, base commits and the reproduction procedure are in
 ## Requirements
 
 - Client built from the worktrees (`builds/client-dotnet-scripting/openmt2`) with
-  `OPENMT2_TESTROOM` support (client branch `feat/e06-testroom`).
+  `OPENMT2_TESTROOM` support (client branch `feat/e06-testroom`, E07 gating
+  tuple `feat/e07-gating`).
 - Run dir `~/openmt2/test-results/e06-run/` with `lib` (full CPython 2.7
-  stdlib), `runtime` (devkit shared libs), `openmt2`, `pack` and `frames/`.
+  stdlib), `runtime` (devkit shared libs), `openmt2`, `pack`, `frames/` and the
+  `captures/` directory the client writes the captured TGA into.
 - Goldens in `~/openmt2/test-results/e06-golden/<scenario>.png`.
 
 ## Usage
@@ -48,6 +50,31 @@ Environment knobs:
 | `E06_RUN_DIR`, `E06_GOLDEN_DIR`, `E06_BUILD`, `E06_STDLIB`, `E06_TIMEOUT` | driver overrides (per-backend run dirs/goldens, build path, stdlib, timeout) |
 | `OPENMT2_TESTROOM_MUTATE=1` | scenario skips one bar / the text draw / the model / the motion control / the input dispatch: visual and state regression control |
 | `OPENMT2_TESTROOM_BREAK=1` | scenario raises inside `OnRender`: callback diagnostics control |
+| `OPENMT2_TESTROOM_RUN_DIR`, `OPENMT2_TESTROOM_SHOT` (set by the driver per scenario) | the validated run directory and the RELATIVE capture name handed to the client; the client writes `<run_dir>/captures/<name>` |
+
+## Testroom gating (E07 D2/D3)
+
+The driver sets `OPENMT2_TESTROOM=1` for the client process. The client reads
+that variable once at native startup and freezes the value (on iff non-empty
+and not `"0"`); the same frozen value drives the non-interactive loading
+screen, the callback-failure exit code and the script bindings. In **normal**
+mode (unset, empty or `"0"`) the gated entry points do not exist: `app.Screenshot`
+and `wndMgr.RunKeyDown/RunKeyUp/RunMouseMove/RunMouseLeftButtonDown/Up` are
+absent from the module tables and a pack calling them gets an `AttributeError`.
+Legacy `grp.SaveScreenShot*` APIs are normal client APIs and are unchanged.
+
+Capture contract (`app.Screenshot(name)`): `name` is a **relative `.tga`
+basename** only (no path separators, no `..`, not `.`, non-empty stem). The
+driver never passes an absolute path; it hands the client
+`OPENMT2_TESTROOM_RUN_DIR` (the validated run dir: absolute, existing, a real
+directory, not `/` or `$HOME`) and the relative `OPENMT2_TESTROOM_SHOT`. The
+client refuses absolute names, `..`, separators, wrong extensions, a
+missing/relative/symlinked run dir, a symlinked `captures/` directory and any
+symlink or existing file at the target name, and writes the capture with
+`O_NOFOLLOW` + create-exclusive at the deferred open in
+`<run_dir>/captures/<name>` (a partial file is removed). This confines the E06
+capture hook, not all script I/O. Testroom mode is not an authentication
+boundary: never launch untrusted packs with it.
 
 ## Scenarios
 
