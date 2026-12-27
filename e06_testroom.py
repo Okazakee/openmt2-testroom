@@ -1699,6 +1699,9 @@ def run_c3(name, accept=False, candidate=False):
             res["similarity"] = round(sim, 3)
             res["matches_golden"] = sim >= MIN_SIMILARITY
             res["diff"] = extra
+            # a golden was found and compared: a failed comparison is a
+            # mismatched golden, not an unaccepted candidate (E07-R2-03)
+            res["golden"] = "matched" if res["matches_golden"] else "mismatched"
         else:
             res["matches_golden"] = None
             res["note"] = ("no golden for %s (candidate stage)" % name if candidate
@@ -2138,12 +2141,11 @@ def main():
             img = r.get("image_checks", [])
             img_pass = sum(1 for c in img if c.get("pass"))
             cps_failed = ",".join(c["name"] for c in cps if not c.get("pass")) or "-"
-            print("%-15s ok=%-5s exit=%-3s trace=%-5s cp=%d/%d img=%d/%d sim=%-7s golden=%-9s %s"
+            print("%-15s ok=%-5s exit=%-3s trace=%-5s cp=%d/%d img=%d/%d sim=%-7s golden=%-10s %s"
                   % (r["scenario"], r["ok"], r["exit_code"],
                      (r.get("trace") or {}).get("valid", "-"), passed, len(cps),
                      img_pass, len(img), r.get("similarity", "-"),
-                     r.get("golden", "matched" if r.get("matches_golden")
-                             else r.get("note", "pending")),
+                     r.get("golden") or r.get("note", "pending"),
                      ("cp_failed=" + cps_failed) if cps_failed != "-" else ""))
             continue
         shot = r.get("screenshot") or {}
