@@ -71,3 +71,63 @@ unvalidated frame.
 - Every fix stays revertible; commits are authored with the project identity
   `Okazakee <17621558+Okazakee@users.noreply.github.com>` (local config).
 - Nothing here is pushed to the OpenMT2 repositories.
+
+## Headless CI (E06 M4, owner option B)
+
+No display session is needed: the client runs under Xvfb inside a locally built
+derived devkit image (`ci/devkit-headless.Dockerfile`, tag
+`openmt2-devkit-headless:local`, never pushed). The client is not modified: SDL
+picks its normal x11 video driver because the wrapper sets `DISPLAY` and unsets
+`WAYLAND_DISPLAY`.
+
+```bash
+bash projects/e06-testroom/ci/e06_ci_headless.sh gl      # builds the image if missing
+bash projects/e06-testroom/ci/e06_ci_headless.sh vk --artifacts ~/openmt2/out-vk
+bash projects/e06-testroom/ci/e06_ci_headless.sh gles
+```
+
+Per backend label the wrapper maps to the canonical build and its own run dir
+`test-results/e06-m4-<label>-headless`, and sets the backend env (`vk`:
+`VK_LOADER_DRIVERS_SELECT=lvp_icd*` lavapipe + `VK_LAYER_KHRONOS_validation`;
+`gles`: `LIBGL_ALWAYS_SOFTWARE=1` `GALLIUM_DRIVER=llvmpipe`), then runs
+`ci/e06_ci.sh --label <label>` (selftest + the nine scenarios) inside the
+container. The container runs as the host uid:gid with `~/openmt2` mounted at
+`/home/okazakee/openmt2` (no root-owned leftovers), `--network none`, and
+`--security-opt seccomp=unconfined` so `e06_ci.sh` can also run the driver
+under `unshare -rn` inside the container. It stops its own Xvfb (`:99`,
+`-nolisten tcp -ac`) and removes its own container. Default stdlib inside the
+container is `/usr/local/lib/python2.7` (verified against
+`CheckPythonLibraryFilenames`); override with `E06_STDLIB`.
+
+`ci/e06_ci.sh` is Agent 4's draft (`agent-workspace/tools/e06_ci.sh`) carried
+into the repo, with all nine scenarios as default; it is usable directly in a
+real session when `DISPLAY` or `WAYLAND_DISPLAY` is set. Exit codes: 0 all
+green, 1 test failed, 2 preflight/config error.
+
+| File | What |
+|---|---|
+| `ci/devkit-headless.Dockerfile` | derived devkit image: xvfb, fontconfig, fonts-noto-core, fonts-liberation, python3-pil, libvulkan1, mesa-vulkan-drivers, vulkan-validationlayers, vulkan-tools |
+| `ci/e06_ci_headless.sh` | headless wrapper: host -> docker container -> Xvfb -> `ci/e06_ci.sh` |
+| `ci/e06_ci.sh` | CI entry point (selftest + scenario suite + optional artifacts) |
+| `ci/e06_artifacts.py` | artifact/contact-sheet collector used by `e06_ci.sh --artifacts` |
+
+`fonts-noto-core` matters: the client's font lookup falls back to the default
+sans font through fontconfig, and the goldens were accepted on a host where
+that is Noto Sans (the base image only had DejaVu and `text` failed on it).
+
+Caller/CTest overrides `E06_BUILD`, `E06_RUN_DIR`, `E06_GOLDEN_DIR`,
+`E06_STDLIB`, `E06_TIMEOUT`, `E06_HARNESS` are forwarded into the container.
+Paths under `~/openmt2` keep the same absolute path inside (the workspace is
+mounted there); paths outside are bind-mounted at the same path (read-only for
+build/goldens/stdlib/harness, read-write for the run dir), so CTest's
+`E06_TESTROOM_*` settings work identically headless:
+
+```cmake
+-DE06_TESTROOM_HARNESS=/home/okazakee/openmt2/projects/e06-testroom
+-DE06_TESTROOM_HEADLESS=ON
+# (client branch feat/e06-testroom: cmake var E06_TESTROOM_HARNESS, tests
+#  e06_testroom_selftest + e06_testroom_run, SKIP_RETURN_CODE 77; on the host
+#  it calls <harness>/ci/e06_ci.sh, with HEADLESS=ON it calls
+#  <harness>/ci/e06_ci_headless.sh <label> --selftest-only|--run-only, ...)
+ctest --test-dir <build> -R '^e06_testroom' --output-on-failure
+```

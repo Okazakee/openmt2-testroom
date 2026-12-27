@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# e06_ci.sh — E06 testroom CI entry point (E06 M4; from Agent 4's draft).
+#
+# Runs the E06 scenario suite offline (unshare -rn) against one client build:
+#   1. e06_testroom.py selftest   negative controls (BREAK, MUTATE)
+#   2. e06_testroom.py run [...]  scenario suite + golden comparison
+# and optionally archives the evidence (result.json, frames, goldens, logs,
+# contact sheet, environment fingerprint) into --artifacts DIR.
+#
+# Exit codes: 0 all green | 1 a test failed | 2 preflight/configuration error.
+# Headless (no display session): use ci/e06_ci_headless.sh <gl|vk|gles>,
+# which runs this script inside the devkit + Xvfb image.
+# Design: agent-workspace/E06-M4-CI.md; README.md (Headless CI).
+set -uo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+LABEL=${E06_LABEL:-gl}
+ARTIFACT_DIR=
+OFFLINE=1
+DO_SELFTEST=1
+DO_RUN=1
+TIMEOUT=${E06_TIMEOUT:-40}
+SCENARIOS=()
+
+die() { echo "e06_ci: $*" >&2; exit 2; }
+usage() {
+  cat <<'EOF'
+usage: e06_ci.sh [--label NAME] [--artifacts DIR] [--scenarios "a b c"]
+                 [--selftest-only] [--run-only] [--no-unshare] [--timeout S]
+env: E06_RUN_DIR E06_GOLDEN_DIR E06_BUILD E06_STDLIB E06_TIMEOUT  (driver knobs)
+     XDG_RUNTIME_DIR + WAYLAND_DISPLAY                           (session display)
+exit: 0 all green | 1 a test failed | 2 preflight/config error
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --label) LABEL=$2; shift 2 ;;
+    --artifacts) ARTIFACT_DIR=$2; shift 2 ;;
+    --scenarios) read -r -a SCENARIOS <<< "$2"; shift 2 ;;
+    --selftest-only) DO_RUN=0; shift ;;
+    --run-only) DO_SELFTEST=0; shift ;;
+    --no-unshare) OFFLINE=0; shift ;;
+    --timeout) TIMEOUT=$2; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown argument: $1 (try --help)" ;;
+  esac
+done
+if [ "$DO_SELFTEST" = 0 ] && [ "$DO_RUN" = 0 ]; then
+  die "--selftest-only and --run-only cancel out"
+fi
+
+ROOT=${OPENMT2_ROOT:-$HOME/openmt2}
+HARNESS=${E06_HARNESS:-$(cd "$SCRIPT_DIR/.." && pwd)}
+DRIVER=$HARNESS/e06_testroom.py
+RUN_DIR=${E06_RUN_DIR:-$ROOT/test-results/e06-ci-$LABEL/run}
+GOLDEN_DIR=${E06_GOLDEN_DIR:-$ROOT/test-results/e06-golden}
+BUILD=${E06_BUILD:-$ROOT/builds/client-dotnet-scripting/openmt2}
+STDLIB=${E06_STDLIB:-$ROOT/test-results/e06-run/lib_real}
+PACK=$ROOT/projects/e06-testroom/pack
+RUNTIME=$ROOT/builds/devkit-dist/runtime
+
+if [ ${#SCENARIOS[@]} -eq 0 ]; then
+  SCENARIOS=(clear ui_2d ui_3d camera texture text model animation input)
+fi
+
+# ---- preflight -------------------------------------------------------------
+command -v python3 >/dev/null 2>&1 || die "python3 not found"
+[ -f "$DRIVER" ] || die "driver not found: $DRIVER (set E06_HARNESS)"
+python3 -c 'import PIL' 2>/dev/null || die "Pillow (PIL) is not importable by python3"
+[ -x "$BUILD" ] || die "client binary not found or not executable: $BUILD (set E06_BUILD)"
+[ -d "$STDLIB" ] || die "CPython 2.7 stdlib not found: $STDLIB (set E06_STDLIB)"
+[ -d "$PACK" ] || die "pack folder not found: $PACK (the driver prepare() expects \$HOME/openmt2/projects/e06-testroom/pack)"
+[ -d "$RUNTIME" ] || die "runtime libs not found: $RUNTIME (the driver prepare() expects \$HOME/openmt2/builds/devkit-dist/runtime)"
+
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
+  die "no display server in this session (WAYLAND_DISPLAY and DISPLAY are empty).
+For headless runs use the Xvfb wrapper (option B):
+  bash projects/e06-testroom/ci/e06_ci_headless.sh <gl|vk|gles> [options]
+or run in a real session:
+  export XDG_RUNTIME_DIR=/run/user/\$(id -u) WAYLAND_DISPLAY=wayland-1"
+fi
+if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+  die "WAYLAND_DISPLAY is set but XDG_RUNTIME_DIR is empty (export XDG_RUNTIME_DIR=/run/user/\$(id -u))"
+fi
+
+if [ "$DO_RUN" = 1 ]; then
+  for s in "${SCENARIOS[@]}"; do
+    [ -f "$GOLDEN_DIR/$s.png" ] || die "no golden for '$s' in $GOLDEN_DIR (run accept only after assertions pass)"
+  done
+fi
+
+if [ "$OFFLINE" = 1 ]; then
+  command -v unshare >/dev/null 2>&1 || die "unshare not found (use --no-unshare only if the offline proof is not required)"
+  unshare -rn true 2>/dev/null || die "unshare -rn is not permitted on this host (use --no-unshare only if the offline proof is not required)"
+fi
+
+mkdir -p "$RUN_DIR" || die "cannot create run dir: $RUN_DIR"
+LOGFILE=
+if [ -n "$ARTIFACT_DIR" ]; then
+  mkdir -p "$ARTIFACT_DIR" || die "cannot create artifact dir: $ARTIFACT_DIR"
+  LOGFILE="$ARTIFACT_DIR/driver.log"
+  : > "$LOGFILE"
+fi
+
+export E06_RUN_DIR="$RUN_DIR" E06_GOLDEN_DIR="$GOLDEN_DIR" E06_BUILD="$BUILD" \
+       E06_STDLIB="$STDLIB" E06_TIMEOUT="$TIMEOUT"
+
+run_driver() {
+  local -a cmd=(python3 "$DRIVER" "$@")
+  if [ "$OFFLINE" = 1 ]; then
+    cmd=(unshare -rn "${cmd[@]}")
+  fi
+  echo "+ ${cmd[*]}"
+  if [ -n "$LOGFILE" ]; then
+    "${cmd[@]}" 2>&1 | tee -a "$LOGFILE"
+    return "${PIPESTATUS[0]}"
+  fi
+  "${cmd[@]}"
+}
+
+echo "== e06_ci label=$LABEL offline=$OFFLINE run_dir=$RUN_DIR"
+echo "   build=$BUILD golden=$GOLDEN_DIR stdlib=$STDLIB timeout=${TIMEOUT}s"
+
+rc_selftest=0
+rc_run=0
+if [ "$DO_SELFTEST" = 1 ]; then
+  echo "== selftest (negative controls)"
+  run_driver selftest
+  rc_selftest=$?
+  echo "== selftest rc=$rc_selftest"
+fi
+if [ "$DO_RUN" = 1 ]; then
+  echo "== run (${SCENARIOS[*]})"
+  run_driver run "${SCENARIOS[@]}"
+  rc_run=$?
+  echo "== run rc=$rc_run"
+fi
+
+# ---- archive ---------------------------------------------------------------
+archive() {
+  [ -n "$ARTIFACT_DIR" ] || return 0
+  echo "== archiving into $ARTIFACT_DIR"
+  [ -f "$RUN_DIR/result.json" ] && cp -f "$RUN_DIR/result.json" "$ARTIFACT_DIR/"
+  local d f s
+  for d in frames logs; do
+    if [ -d "$RUN_DIR/$d" ]; then
+      mkdir -p "$ARTIFACT_DIR/$d"
+      cp -f "$RUN_DIR/$d"/* "$ARTIFACT_DIR/$d/" 2>/dev/null || true
+    fi
+  done
+  for f in log.txt syserr.txt openmt2.cfg mark; do
+    [ -f "$RUN_DIR/$f" ] && cp -f "$RUN_DIR/$f" "$ARTIFACT_DIR/"
+  done
+  mkdir -p "$ARTIFACT_DIR/goldens"
+  for s in "${SCENARIOS[@]}"; do
+    [ -f "$GOLDEN_DIR/$s.png" ] && cp -f "$GOLDEN_DIR/$s.png" "$ARTIFACT_DIR/goldens/"
+  done
+  # evidence copies + contact sheet (optional: script sits beside e06_artifacts.py)
+  if [ -f "$SCRIPT_DIR/e06_artifacts.py" ] && [ -f "$RUN_DIR/result.json" ]; then
+    python3 "$SCRIPT_DIR/e06_artifacts.py" "$LABEL" "$RUN_DIR" \
+      "$ARTIFACT_DIR/evidence" "$ARTIFACT_DIR/screenshots" || true
+  fi
+  {
+    echo "date: $(date -Is)"
+    echo "label: $LABEL"
+    echo "offline_unshare: $OFFLINE"
+    echo "exit: selftest=$rc_selftest run=$rc_run"
+    echo "binary: $BUILD"
+    sha256sum "$BUILD" "$DRIVER" 2>/dev/null || true
+    echo "run_dir: $RUN_DIR"
+    echo "golden_dir: $GOLDEN_DIR"
+    echo "stdlib: $STDLIB"
+    echo "timeout_s: $TIMEOUT"
+    echo "WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-} DISPLAY=${DISPLAY:-} XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-}"
+    echo "kernel: $(uname -srm)"
+    echo "python: $(python3 --version 2>&1)"
+    python3 -c 'import PIL; print("Pillow", PIL.__version__)' 2>/dev/null || true
+    echo "unshare: $(unshare --version 2>/dev/null || echo missing)"
+    for w in client-integration-dotnet-scripting neoeter-integration-dotnet-scripting \
+             neoeter-python-integration-dotnet-scripting; do
+      if [ -e "$ROOT/worktrees/$w/.git" ]; then
+        echo "$w: $(git -C "$ROOT/worktrees/$w" rev-parse --abbrev-ref HEAD 2>/dev/null) $(git -C "$ROOT/worktrees/$w" rev-parse --short HEAD 2>/dev/null)"
+      fi
+    done
+    echo "harness: $(git -C "$HARNESS" rev-parse --short HEAD 2>/dev/null) dirty=$(git -C "$HARNESS" status --porcelain 2>/dev/null | wc -l)"
+  } > "$ARTIFACT_DIR/env.txt" 2>&1
+  (cd "$ARTIFACT_DIR" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS 2>/dev/null) || true
+  echo "== artifacts: $(find "$ARTIFACT_DIR" -type f | wc -l) files in $ARTIFACT_DIR"
+}
+
+archive
+
+if [ "$rc_selftest" != 0 ] || [ "$rc_run" != 0 ]; then
+  echo "e06_ci: FAILED (selftest rc=$rc_selftest run rc=$rc_run)"
+  exit 1
+fi
+echo "e06_ci: OK label=$LABEL"
+exit 0
