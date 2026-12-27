@@ -22,10 +22,10 @@ tested revisions, base commits and the reproduction procedure are in
 | `pack/testroom/sequences/e07_smoke.json` | E07 replay hook smoke sequence |
 | `pack/testroom/sequences/c3_{move,camera,anim,interactive}.json` | the four automated 3C scenarios (Stage B; read-only pack mount, listed in the manifest) |
 | `tools/make_synthetic_gr2.py`, `tools/make_animated_gr2.py`, `tools/make_actor_gr2.py` | their generators (`--check` verifies the committed asset) |
-| `e06_testroom.py` | the driver: `run` / `accept` / `selftest`, plus the four `c3_*` scenarios and `selftest-c3` when named explicitly |
+| `e06_testroom.py` | the driver: `run` / `accept` / `selftest`, plus the four `c3_*` scenarios and `selftest-c3`; since Stage B2 the default `run` list is the 9 E06 + 4 c3 scenarios |
 | `run_testroom.sh` | thin wrapper: `run_testroom.sh run [scenario…]` |
 | `run_testroom_3c.sh` | E07 3C scene launcher: interactive mode on the desktop, or `--replay <sequence>` |
-| `goldens/<scenario>.png`, `goldens/SHA256SUMS` | the nine original accepted golden frames (1024x768 RGB), captured from the synthetic scenes |
+| `goldens/<scenario>.png`, `goldens/SHA256SUMS` | the nine original E06 accepted golden frames plus the four E07 3C goldens (`c3_move`, `c3_camera`, `c3_anim`, `c3_interactive`; 1024x768 RGB), captured from the synthetic scenes |
 | `ci/` | session and headless CI scripts plus the derived devkit Dockerfile |
 | `REPRODUCE.md` | tested revisions, build and run procedure on a fresh machine |
 
@@ -42,10 +42,16 @@ tested revisions, base commits and the reproduction procedure are in
 ## Usage
 
 ```bash
-python3 e06_testroom.py run [scenario ...]      # run + compare against goldens
-python3 e06_testroom.py accept [scenario ...]   # write goldens (assertions must pass first)
-python3 e06_testroom.py selftest                # negative controls
+python3 e06_testroom.py run [scenario ...]      # run + compare (default: all 13 scenarios)
+python3 e06_testroom.py accept [scenario ...]   # write goldens (assertions must pass first; never in CI)
+python3 e06_testroom.py selftest                # E06 negative controls
+python3 e06_testroom.py selftest-c3             # E07 3C negative controls
 ```
+
+The default `run` list is the 9 E06 scenarios followed by the 4 E07 3C
+scenarios (`c3_move`, `c3_camera`, `c3_anim`, `c3_interactive`), 13 scenarios
+per backend = 39 runs across GL/VK/GLES. `accept` is never invoked by the CI
+scripts; it writes a golden only after every assertion passes.
 
 Environment knobs:
 
@@ -114,6 +120,13 @@ scenario name on the command line, fails with exit 2 and a clear message
 instead of being silently ignored.
 
 ## E07 3C scene (interactive / replay)
+
+Stage B2 status: the four `c3_*` goldens are promoted (`goldens/c3_move.png`,
+`goldens/c3_camera.png`, `goldens/c3_anim.png`, `goldens/c3_interactive.png`;
+`goldens/` = 9 E06 + 4 c3, `sha256sum -c` 13/13 OK), they are part of the
+default run list and the headless CI selection (13 scenarios per backend,
+39 runs), and the only remaining closure item is the manual desktop evidence
+listed under "Host requirements and offline limits".
 
 The same pack entry `pack/testroom/testroom.py` also carries the E07 3C
 (Character, Control, Camera) scene. Nothing of the E06 scenarios changes: with
@@ -255,15 +268,47 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
 - **Automated:** replay mode, driven by a sequence; N ticks, captures through
   `app.Screenshot` into `<run_dir>/captures`, exit 0, no HUD, no wall clock.
   The four `c3_*` scenarios (`c3_move`, `c3_camera`, `c3_anim`,
-  `c3_interactive`) are committed under `pack/testroom/sequences/`; the driver
-  (`e06_testroom.py`) runs them only when they are named explicitly (they are
-  not in the default E06 CI list) and validates the trace, an independent
-  kinematic model, the hand-derived named checkpoints, the capture alignment
-  and the rendered frames. `--candidate` runs them before the goldens exist.
-  `e06_testroom.py selftest-c3` holds their negative controls (dropped
-  movement event, suppressed actor draw, frozen pose, accept refusals, missing
-  and stale trace); the E06 `selftest` and its BREAK/MUTATE knobs are
-  unchanged.
+  `c3_interactive`) are committed under `pack/testroom/sequences/`; since
+  Stage B2 they are in the driver default run list and the E06 headless CI
+  selection (9 E06 + 4 c3 = 13 scenarios per backend, 39 runs). The driver
+  validates the trace, an independent kinematic model, the hand-derived named
+  checkpoints, the capture alignment and the rendered frames, and compares the
+  canonical capture of each scenario against its golden (`c3_move`: `contact`,
+  `c3_camera`: `orbit`, `c3_anim`: `move_mid2`, `c3_interactive`: `orbit`).
+  `--candidate` still runs them when no golden exists. `e06_testroom.py
+  selftest-c3` holds their negative controls (dropped movement event,
+  suppressed actor draw, frozen pose, accept refusals, missing and stale
+  trace); the E06 `selftest` and its BREAK/MUTATE knobs are unchanged.
+- **Golden floors (Stage B2):** `TOLERANCE=2` per channel, `MIN_SIMILARITY=99.5 %`,
+  `SAMPLE_TOLERANCE=1` LSB; the four c3 goldens were accepted from the GL
+  candidate after all three backends passed; measured cross-backend similarity
+  against the GL golden is 100.000 % (0 differing pixels) on VK and GLES for
+  all four scenarios, and a same-backend re-run is bit-identical (trace bytes
+  and frame bytes equal per backend). Floors are never lowered to make a run
+  pass.
+- **Automated reproduction (13 scenarios, 39 runs):**
+
+  ```bash
+  # one backend at a time, pinned headless image:
+  OPENMT2_ROOT="$ROOT" E06_HARNESS="$HARNESS" E06_BUILD="$ROOT/builds/e07-gl/openmt2" \
+    E06_RUN_DIR="$ROOT/test-results/e07-gl" E06_GOLDEN_DIR="$HARNESS/goldens" \
+    bash "$HARNESS/ci/e06_ci_headless.sh" gl --run-only
+  # repeat with vk / builds/e07-vk and gles / builds/e07-gles (or drop --run-only
+  # to include the E06 selftest); E06 9/9 + E07 4/4 per backend = 39/39
+  bash "$HARNESS/ci/e06_ci_headless.sh" gl --run-only --scenarios "c3_move"
+  # negative controls for the 3C scenarios (all three backends):
+  bash <evidence>/scripts/e07b2_c3_xvfb.sh gl "$HARNESS" "$RUN" selftest-c3
+  ```
+
+  Determinism (`r2`, D6): run each backend twice and compare the canonical
+  trace (`state/<scenario>.json`) and frame bytes per backend; they must be
+  byte-identical. Cross-backend frames are compared with the golden
+  tolerances, never byte equality. `accept` is never run in CI; when a pack
+  file changes, regenerate `ci/pack.SHA256SUMS` in the same commit:
+
+  ```bash
+  (cd pack && find . -type f | sed 's#^\./##' | LC_ALL=C sort | xargs sha256sum) > ci/pack.SHA256SUMS
+  ```
 - **Negative controls (scene, never set by the driver for a real run):**
   `OPENMT2_E07_BREAK=1` drops the first dispatched movement `key_down`
   (dispatch/state failure, trace records the drop), `OPENMT2_E07_MUTATE=draw`
@@ -277,15 +322,23 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
 ### Host requirements and offline limits
 
 - Display session for the manual mode (`WAYLAND_DISPLAY` or `DISPLAY`); the
-  headless smoke runs under Xvfb inside the pinned headless image with no
-  display session on the host.
+  headless smoke and the 39 automated runs use Xvfb inside the pinned headless
+  image with no display session on the host.
 - Devkit runtime libraries (`builds/devkit-dist/runtime`), the embedded
   CPython 2.7 stdlib (`test-results/e06-run/lib_real` by default) and a client
   built from the E07 tuple (`builds/e07-{gl,vk,gles}/openmt2`).
+- Real desktop manual evidence (controls, focus loss, clean close, GL/GLES/VK
+  windows) needs a laptop session with the owner present: run
+  `./run_testroom_3c.sh` (GL), `--backend vk`, `--backend gles`; check
+  W/A/S/D + Shift, drag orbit, Q/E, R/F, +/- zoom, Esc quit, window focus
+  loss/refocus without stuck movement or drag, and a clean process exit.
+  This is the only closure item that cannot be automated headless.
 - The scene reads only the pack and the sequence file and opens no socket; the
   launcher verifies `ci/pack.SHA256SUMS` before launch. Offline limits are the
-  E06 ones: the headless image must already exist locally and the runtime and
-  stdlib must be present on the host.
+  E06 ones: the headless image must already exist locally (no build, no pull),
+  and the runtime and stdlib must be present on the host; the four c3 goldens
+  and the committed pack/sequences are read-only inputs. Regenerate
+  `ci/pack.SHA256SUMS` in the same commit as any pack change (command above).
 
 ## Rules
 
@@ -371,7 +424,8 @@ Per backend label the wrapper maps to the canonical build and its own run dir
 `test-results/e06-m4-<label>-headless`, and sets the backend env (`vk`:
 `VK_LOADER_DRIVERS_SELECT=lvp_icd*` lavapipe + `VK_LAYER_KHRONOS_validation`;
 `gles`: `LIBGL_ALWAYS_SOFTWARE=1` `GALLIUM_DRIVER=llvmpipe`), then runs
-`ci/e06_ci.sh --label <label>` (selftest + the nine scenarios) inside the
+`ci/e06_ci.sh --label <label>` (selftest + the 13 scenarios: 9 E06 + 4 E07 3C,
+39 runs across the three backends) inside the
 container. The container runs as the host uid:gid with the workspace mounted
 **read-only** at the neutral container root `/workspace/openmt2` (independent of
 the host user and of `OPENMT2_ROOT`; no root-owned leftovers) and `--network
@@ -401,9 +455,10 @@ host display) and removes its own container. Default stdlib inside the
 container is `/usr/local/lib/python2.7` (verified against
 `CheckPythonLibraryFilenames`); override with `E06_STDLIB`.
 
-`ci/e06_ci.sh` runs all nine scenarios as default; it is usable directly in a
-real session when `DISPLAY` or `WAYLAND_DISPLAY` is set. Exit codes: 0 all
-green, 1 test failed, 2 preflight/config error.
+`ci/e06_ci.sh` runs all 13 scenarios as default (9 E06 + 4 E07 3C, 39 runs
+across GL/VK/GLES; E06 stays 9/9 per backend); it is usable directly in a real
+session when `DISPLAY` or `WAYLAND_DISPLAY` is set. Exit codes: 0 all green,
+1 test failed, 2 preflight/config error (wrapper semantics unchanged).
 
 Artifact export (`--artifacts DIR`): the container writes into a fresh
 per-invocation staging directory (`DIR/.e07-staging-<run_id>`); after the run
@@ -456,5 +511,5 @@ ctest --test-dir <build> -R '^e06_testroom' --output-on-failure
 
 - All files in this repository are original work produced for the E06 testroom.
 - `pack/testroom/tile.tga`, `pack/testroom/model.gr2` and `pack/testroom/anim_quad.gr2` are synthetic assets generated by `tools/make_synthetic_gr2.py` and `tools/make_animated_gr2.py` (`--check` verifies the committed bytes). No proprietary game assets, game data, client packs or third-party content are included.
-- `goldens/*.png` are the accepted frames rendered by the OpenMT2 client from those synthetic scenes (1024x768 RGB) by `e06_testroom.py accept`; `goldens/SHA256SUMS` lists them.
+- `goldens/*.png` are the accepted frames rendered by the OpenMT2 client from those synthetic scenes (1024x768 RGB) by `e06_testroom.py accept` (nine E06 frames plus the four E07 3C goldens `c3_move`, `c3_camera`, `c3_anim`, `c3_interactive` promoted in Stage B2 after cross-backend verification); `goldens/SHA256SUMS` lists them.
 - The upstream OpenMT2 repositories (and the fork branches) declare no license file; this repository carries no separate license file either.

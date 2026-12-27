@@ -412,8 +412,10 @@ def run_scenario(name, accept=False):
 # The scene asserts its own invariants too and records them as named
 # assertions in the trace; the driver requires every one of them to pass.
 #
-# No c3 scenario is in the default E06 scenario list: CI selection of c3_* is
-# a separate stage.
+# E07 Stage B2: all four c3 scenarios are part of the default run list and the
+# E06 headless CI selection (9 E06 + 4 c3 = 13 scenarios per backend, 39 runs).
+# SCENARIOS stays the nine E06 scenarios for EXPECTATIONS validation; c3 has
+# its own C3_IMAGES / C3_CHECKPOINTS tables.
 # ===========================================================================
 C3_SCENARIOS = ["c3_move", "c3_camera", "c3_anim", "c3_interactive"]
 C3_SEQUENCE_SCHEMA = "e07-3c-replay-1"
@@ -964,12 +966,13 @@ C3_LOG_CHECKS = {
 # Similarity / sample floors per c3 scenario.  Rule: the E06 floors apply
 # unchanged (TOLERANCE=2 per channel, MIN_SIMILARITY=99.5 % of pixels,
 # SAMPLE_TOLERANCE=1 LSB on the exact probes).  Every c3 frame is flat-coloured
-# (no text, no glyph-edge blend) and a re-run of the same scenario on the same
-# backend is bit-identical (0 differing pixels, 100.000 %): the floor is kept
-# at the E06 value until all three backends are measured, never lowered.
+# (no text, no glyph-edge blend); measured in Stage B2: same-backend re-run is
+# bit-identical (0 differing pixels, 100.000 %) and every backend (VK, GLES)
+# matches the GL golden at 100.000 % (0 differing pixels).  The floors stay at
+# the E06 values, never lowered.
 C3_FLOORS = {
     "rule": ("TOLERANCE=%d per channel, MIN_SIMILARITY=%.1f %%, SAMPLE_TOLERANCE=%d LSB; "
-             "same-backend re-run floor recorded separately as observed_rerun" % (
+             "observed same-backend re-run and cross-backend floor: 100.000 %% / 0 px" % (
                  TOLERANCE, MIN_SIMILARITY, SAMPLE_TOLERANCE)),
 }
 
@@ -2095,7 +2098,7 @@ def main():
         # trace, checkpoints, image checks and the oracle still gate it)
         candidate = True
         args.remove("--candidate")
-    names = args or SCENARIOS
+    names = args or (SCENARIOS + C3_SCENARIOS)
     # strict expectation schema (P6): a typo or malformed declaration fails
     # before any client process is started
     errors = validate_expectations()

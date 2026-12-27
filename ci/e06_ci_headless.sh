@@ -59,8 +59,8 @@
 #     the client's normal initialisation (no client code change). `-ac` is
 #     container-only: it is never copied to a host display launcher.
 #   - runs ci/isolation_probe.py and ci/ro_probe.py (fail closed, exit 2)
-#   - runs ci/e06_ci.sh --label <label> --no-unshare [options] (selftest + 9
-#     scenarios)
+#   - runs ci/e06_ci.sh --label <label> --no-unshare [options] (selftest + 13
+#     scenarios: 9 E06 + 4 E07 3C; 39 runs across the three backends)
 #   - stops Xvfb and waits; writes <run_dir>/headless_meta.txt and, if
 #     --artifacts DIR was given, adds xvfb.log and the "--- headless ---" block
 #     to env.txt and refreshes SHA256SUMS

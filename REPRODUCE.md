@@ -2,7 +2,8 @@
 
 This repository is the harness side of E06 ("serverless client testroom"):
 the synthetic scenario pack, the golden-image driver, the negative-control
-selftest, the headless CI scripts and the nine original golden PNGs. The
+selftest, the headless CI scripts and the thirteen golden PNGs (nine E06 + four
+E07 3C). The
 client and engine changes it exercises are published as branches on the
 Okazakee forks of the OpenMT2 repositories (no pull requests opened, upstream
 untouched).
@@ -55,8 +56,9 @@ rebuild and on the fresh-machine reproduction):
 | VK | `feat/e06-testroom` + `feat/e06-vk-client` + `feat/grpthing-motion-bindings` | 405/405 | `9ea5c8cb8a8bb12fbe84193adfcfb8ea855b17ee9f29448a727b33178ef20f3e` | 63,997,344 |
 | GLES | `feat/e06-testroom` + `feat/gles-render-backend` + `feat/grpthing-motion-bindings` | 404/404 | `0cca8a4daafeb457a03f56bd9cdb8f295435144962e38c090673e6efad83fd78` | 62,960,368 |
 
-Expected suite result: 9/9 scenarios per backend (27/27), selftest rc=0, 0 VK
-validation messages.
+Expected suite result: 9/9 E06 scenarios per backend (27/27) plus 4/4 E07 3C
+scenarios per backend (12/12), 13 scenarios per backend = 39 runs total,
+selftest rc=0, selftest-c3 8/8, 0 VK validation messages.
 
 ## 1. Requirements
 
@@ -196,7 +198,8 @@ only), sets `DISPLAY=:99`, unsets `WAYLAND_DISPLAY`, runs
 outside fail, no listener, X socket on the private tmpfs) and `ci/ro_probe.py`
 (EROFS on workspace, harness, pack, goldens, build, runtime, stdlib, `/etc`,
 `/usr/lib`; writable run dir, HOME, `/tmp`, artifacts), then runs
-`ci/e06_ci.sh --no-unshare` (selftest + nine scenarios; no `unshare -rn`
+`ci/e06_ci.sh --no-unshare` (selftest + 13 scenarios: 9 E06 + 4 E07 3C, 39 runs
+across the three backends; no `unshare -rn`
 inside the container, no `seccomp=unconfined`). `HOME`, `XDG_CACHE_HOME` and
 config writes live in the tmpfs and `PYTHONDONTWRITEBYTECODE=1` is set. The
 client C++ is unchanged: SDL initialises normally against the X server.
@@ -220,6 +223,14 @@ Expected similarities (golden tolerance 2 per channel, minimum similarity
 | model | 100.0 | 100.0 | 100.0 |
 | animation | 100.0 | 99.85 | 99.726 |
 | input | 99.898 | 99.898 | 99.898 |
+| c3_move | 100.0 | 100.0 | 100.0 |
+| c3_camera | 100.0 | 100.0 | 100.0 |
+| c3_anim | 100.0 | 100.0 | 100.0 |
+| c3_interactive | 100.0 | 100.0 | 100.0 |
+
+The four `c3_*` floors are the E06 values unchanged (`TOLERANCE=2` per channel,
+`MIN_SIMILARITY=99.5 %`, `SAMPLE_TOLERANCE=1` LSB); the observed same-backend
+re-run and cross-backend floor is 100.000 % / 0 differing pixels.
 
 Per-run artefacts (result.json, frames, logs, contact sheets) land in
 `$ROOT/test-results/e06-m4-<label>-headless`; add `--artifacts DIR` to collect
@@ -236,8 +247,11 @@ a self-contained evidence bundle.
   `ci/devkit-headless.Dockerfile`; `e06_ci_headless.sh gl|vk|gles` on a fresh
   workspace → `e06_ci: OK` ×3, selftest rc=0, 9/9 `ok=True` each, similarities
   as in the table above.
-- The nine PNGs in `goldens/` are the original accepted captures (1024x768
-  RGB), not regenerated; `goldens/SHA256SUMS` lists them.
+- The nine E06 PNGs in `goldens/` are the original accepted captures (1024x768
+  RGB), not regenerated; the four E07 3C goldens (`c3_move.png`,
+  `c3_camera.png`, `c3_anim.png`, `c3_interactive.png`) were promoted in
+  Stage B2 only after all three backends passed at 100.000 % similarity;
+  `goldens/SHA256SUMS` lists all 13 (`sha256sum -c` 13/13 OK).
 
 Not covered here: native desktop-session runs and host GPU driver comparisons
 (RADV/radeonsi/llvmpipe/lavapipe), which were recorded on the build host; the
@@ -247,10 +261,17 @@ targets built and `E06_TESTROOM_HARNESS` set (CMake variables documented in
 
 ## 8. E07 3C scene (assets, shared scene, the four automated scenarios)
 
-The E06 suite is unchanged: the same pack, the same nine scenarios, the same
-goldens. The four `c3_*` scenarios, their traces and their negative controls
-are Stage B; no c3 golden is promoted yet and no c3 scenario is in the default
-CI list.
+Stage B2 status: the E06 suite is unchanged (same pack, same nine E06
+scenarios, same nine E06 goldens). The four `c3_*` scenarios
+(`c3_move`, `c3_camera`, `c3_anim`, `c3_interactive`), their traces and their
+negative controls are part of the default run list and the E06 headless CI
+selection since Stage B2: **13 scenarios per backend (9 E06 + 4 c3) = 39 runs
+across GL/VK/GLES**; E06 stays 9/9 per backend. The four new goldens
+`goldens/c3_move.png`, `goldens/c3_camera.png`, `goldens/c3_anim.png`,
+`goldens/c3_interactive.png` are promoted (new files only; `goldens/` = 9 + 4,
+`sha256sum -c` 13/13 OK) from the canonical GL candidates (`contact`, `orbit`,
+`move_mid2`, `orbit`) after VK and GLES matched at 100.000 % (0 differing
+pixels). `accept` is never run in CI.
 
 Build the E07 client binaries from the tuple (client `feat/e07-3c`, neoeter-python
 `feat/e07-3c`, neoeter GL/VK/GLES unchanged) into `builds/e07-{gl,vk,gles}`, then:
@@ -266,7 +287,8 @@ bash <evidence>/scripts/e07_scene_xvfb.sh gl replay "$HARNESS" "$RUN2" \
   OPENMT2_E07_SEQUENCE=e07_smoke.json
 ```
 
-Manual run on a real session (the only interactive path):
+Manual run on a real session (the only interactive path; needs the owner at the
+laptop and is the only open closure item):
 
 ```bash
 ./run_testroom_3c.sh                       # GL, interactive, HUD legend
@@ -275,15 +297,25 @@ Manual run on a real session (the only interactive path):
 ./run_testroom_3c.sh --replay e07_smoke.json
 ```
 
-Controls: `W A S D` move/strafe relative to the camera yaw, `Shift` run,
-left-button drag orbit (captured on the button down, hover never orbits),
-`Q`/`E` rotate, `R`/`F` pitch, `+`/`-` zoom, `Esc` quit.
+Manual desktop checklist (GL, GLES, VK windows): real window opens in the
+native Wayland or XWayland session (no forced `SDL_VIDEODRIVER`), HUD legend
+and live state line visible; `W A S D` move/strafe, `Shift` run, left-button
+drag orbit (hover never orbits, release stops the drag), `Q`/`E` rotate,
+`R`/`F` pitch, `+`/`-` zoom, `Esc` quits; focus loss (Alt-Tab) clears held keys
+and the drag with no stuck movement on refocus; clean close (`Esc`/window close)
+leaves no `openmt2` process; capture screenshots and a short video per backend.
 
 Requirements: a display session for the manual mode, the devkit runtime
 libraries, the embedded CPython 2.7 stdlib and a client built from the E07
-tuple. Offline: the scene reads only the pack and the committed sequence and
-opens no socket; the launcher verifies `ci/pack.SHA256SUMS` first. The headless
-image must already exist locally (no build, no pull).
+tuple. Offline limits: the scene reads only the pack and the committed sequence
+and opens no socket; the launcher verifies `ci/pack.SHA256SUMS` first; the
+headless image must already exist locally (no build, no pull) and the runtime
+and stdlib must be provisioned on the host. When any pack file changes,
+regenerate `ci/pack.SHA256SUMS` in the same commit:
+
+```bash
+(cd pack && find . -type f | sed 's#^\./##' | LC_ALL=C sort | xargs sha256sum) > ci/pack.SHA256SUMS
+```
 
 Generator (committed, deterministic, `--check` verifies the assets):
 
@@ -292,19 +324,24 @@ python3 tools/make_actor_gr2.py            # writes e07_actor{, _idle, _move}.gr
 python3 tools/make_actor_gr2.py --check    # byte-for-byte comparison
 ```
 
-The four automated scenarios (Stage B, run through the driver inside the pinned
-headless image with a private Xvfb; `--candidate` while no golden exists):
+The four automated scenarios run in the normal CI selection (13 scenarios per
+backend; driver inside the pinned headless image with a private Xvfb):
 
 ```bash
-# driver wrapper: <gl|vk|gles> <harness> <run_dir> [driver args]
-bash <evidence>/scripts/e07b1_c3_xvfb.sh gl "$HARNESS" "$RUN" \
-  run --candidate c3_move c3_camera c3_anim c3_interactive
+# all 13 scenarios on one backend through the headless CI wrapper
+OPENMT2_ROOT="$ROOT" bash ci/e06_ci_headless.sh gl --artifacts "$ART"
+# or just the 3C suite (driver wrapper: <gl|vk|gles> <harness> <run_dir> [args])
+bash <evidence>/scripts/e07b2_c3_xvfb.sh gl "$HARNESS" "$RUN" \
+  run c3_move c3_camera c3_anim c3_interactive
 # negative controls (dropped movement event, suppressed actor draw, frozen
 # pose, accept refusals, missing/stale trace)
-bash <evidence>/scripts/e07b1_c3_xvfb.sh gl "$HARNESS" "$RUN2" selftest-c3
-# the E06 selftest and its nine scenarios are unchanged
-bash ci/e06_ci_headless.sh gl --artifacts "$ART"
+bash <evidence>/scripts/e07b2_c3_xvfb.sh gl "$HARNESS" "$RUN2" selftest-c3
 ```
+
+Determinism (`r2`, design D6): run each backend twice and compare the canonical
+trace (`state/<scenario>.json`) and frame bytes per backend; they are
+byte-identical. Cross-backend frames are compared with the golden tolerances,
+never byte equality.
 
 Each c3 run writes `state/<scenario>.json` (the D6 trace) next to
 `captures/<scenario>_*.tga`; the driver converts the captures to PNG, validates

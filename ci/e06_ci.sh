@@ -4,6 +4,7 @@
 # Runs the E06 scenario suite offline (unshare -rn) against one client build:
 #   1. e06_testroom.py selftest   negative controls (BREAK, MUTATE)
 #   2. e06_testroom.py run [...]  scenario suite + golden comparison
+#      (default: 9 E06 + 4 E07 3C scenarios = 13 per backend, 39 runs total)
 # and optionally archives the evidence (result.json, frames, goldens, logs,
 # contact sheet, environment fingerprint) into --artifacts DIR.
 #
@@ -69,7 +70,9 @@ PACK=$HARNESS/pack
 RUNTIME=${E06_RUNTIME:-$ROOT/builds/devkit-dist/runtime}
 
 if [ ${#SCENARIOS[@]} -eq 0 ]; then
-  SCENARIOS=(clear ui_2d ui_3d camera texture text model animation input)
+  # 9 E06 scenarios + 4 E07 3C scenarios = 13 per backend (39 runs)
+  SCENARIOS=(clear ui_2d ui_3d camera texture text model animation input \
+             c3_move c3_camera c3_anim c3_interactive)
 fi
 
 # ---- preflight -------------------------------------------------------------
