@@ -50,6 +50,11 @@ done
 if [ "$DO_SELFTEST" = 0 ] && [ "$DO_RUN" = 0 ]; then
   die "--selftest-only and --run-only cancel out"
 fi
+if [ -n "$ARTIFACT_DIR" ]; then
+  case "$(realpath -m -- "$ARTIFACT_DIR")" in
+    /|"$HOME") die "refusing artifact dir: $ARTIFACT_DIR" ;;
+  esac
+fi
 
 ROOT=${OPENMT2_ROOT:-$HOME/openmt2}
 HARNESS=${E06_HARNESS:-$(cd "$SCRIPT_DIR/.." && pwd)}
@@ -58,8 +63,10 @@ RUN_DIR=${E06_RUN_DIR:-$ROOT/test-results/e06-ci-$LABEL/run}
 GOLDEN_DIR=${E06_GOLDEN_DIR:-$ROOT/test-results/e06-golden}
 BUILD=${E06_BUILD:-$ROOT/builds/client-dotnet-scripting/openmt2}
 STDLIB=${E06_STDLIB:-$ROOT/test-results/e06-run/lib_real}
-PACK=$ROOT/projects/e06-testroom/pack
-RUNTIME=$ROOT/builds/devkit-dist/runtime
+# the selected harness (E06_HARNESS) is both the invocation source and the
+# pack source; runtime libs follow OPENMT2_ROOT unless E06_RUNTIME overrides.
+PACK=$HARNESS/pack
+RUNTIME=${E06_RUNTIME:-$ROOT/builds/devkit-dist/runtime}
 
 if [ ${#SCENARIOS[@]} -eq 0 ]; then
   SCENARIOS=(clear ui_2d ui_3d camera texture text model animation input)
@@ -71,8 +78,8 @@ command -v python3 >/dev/null 2>&1 || die "python3 not found"
 python3 -c 'import PIL' 2>/dev/null || die "Pillow (PIL) is not importable by python3"
 [ -x "$BUILD" ] || die "client binary not found or not executable: $BUILD (set E06_BUILD)"
 [ -d "$STDLIB" ] || die "CPython 2.7 stdlib not found: $STDLIB (set E06_STDLIB)"
-[ -d "$PACK" ] || die "pack folder not found: $PACK (the driver prepare() expects \$HOME/openmt2/projects/e06-testroom/pack)"
-[ -d "$RUNTIME" ] || die "runtime libs not found: $RUNTIME (the driver prepare() expects \$HOME/openmt2/builds/devkit-dist/runtime)"
+[ -d "$PACK" ] || die "pack folder not found: $PACK (E06_HARNESS=$HARNESS)"
+[ -d "$RUNTIME" ] || die "runtime libs not found: $RUNTIME (set E06_RUNTIME or check OPENMT2_ROOT=$ROOT)"
 
 if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
   die "no display server in this session (WAYLAND_DISPLAY and DISPLAY are empty).
@@ -165,6 +172,9 @@ archive() {
   {
     echo "date: $(date -Is)"
     echo "label: $LABEL"
+    echo "run_id: ${E06_RUN_ID:-}"
+    echo "openmt2_root: $ROOT"
+    echo "e06_harness: $HARNESS"
     echo "offline_unshare: $OFFLINE"
     echo "exit: selftest=$rc_selftest run=$rc_run"
     echo "binary: $BUILD"

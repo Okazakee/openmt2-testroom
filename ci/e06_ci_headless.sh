@@ -8,16 +8,20 @@
 # Outer mode (host): builds the local derived image openmt2-devkit-headless:local
 # from ci/devkit-headless.Dockerfile if it is missing (never pushed), then runs
 # this same script inside the container (E06_HEADLESS_INNER=1) as the host
-# uid:gid. Container isolation and filesystem contract:
+# uid:gid. The workspace is mounted at the neutral container root CROOT
+# (/workspace/openmt2, independent of the host user and OPENMT2_ROOT); one
+# path map (map_path) translates argv, env and mounts. Container isolation and
+# filesystem contract:
 #   --user $(id -u):$(id -g)   files stay owned by the host user (no root leftovers)
 #   --network none             the isolation boundary: the container has only `lo`
 #   (default docker seccomp profile; seccomp=unconfined is NOT used)
 #   --read-only                read-only root filesystem
 #   -v ROOT:CROOT:ro           the workspace is mounted read-only
-#   rw leaves only:            the run dir, the artifact dir (when --artifacts
-#                              is given) and the private /tmp tmpfs (1777);
-#                              they are mounted explicitly, also when they live
-#                              under ROOT (nested bind over the ro workspace)
+#   rw leaves only:            the run dir, the artifact staging dir (when
+#                              --artifacts is given) and the private /tmp tmpfs
+#                              (1777); they are mounted explicitly, also when
+#                              they live under ROOT (nested bind over the ro
+#                              workspace)
 #   HOME=/tmp/e06-home         writable HOME/XDG/cache live in the tmpfs
 #   PYTHONDONTWRITEBYTECODE=1  no .pyc writes next to the read-only pack
 #   --entrypoint bash          skip the devkit build entrypoint
@@ -25,6 +29,15 @@
 # (/ /home /tmp $HOME $ROOT ...), paths overlapping a read-only tree (builds,
 # projects, harness, pack, goldens, stdlib, runtime) and overlapping run/artifact
 # aliases are refused with exit 2 before docker runs.
+# OPENMT2_ROOT selects the workspace (runtime/defaults) and E06_HARNESS selects
+# the harness used both for invocation and as the pack source.
+# Artifact export (--artifacts DIR): the container writes into a fresh
+# per-invocation staging directory; after the run ci/verify_export.sh checks
+# that env.txt carries this invocation's run id and that the FULL SHA256SUMS
+# validates (result.json included) before the files are published into DIR.
+# A failed verification exits 2 and leaves the staging dir for inspection;
+# pre-existing files in DIR can never make a lost export look green. A test
+# failure keeps its exit status (1) when the bundle verified.
 # Inside the container `unshare -rn` is not permitted under the default seccomp
 # profile and is not needed: headless mode passes --no-unshare to e06_ci.sh and
 # the offline claim rests on --network none, proved by ci/isolation_probe.py
@@ -114,7 +127,7 @@ if [ "${E06_HEADLESS_INNER:-}" != 1 ]; then
     fi
   done
 
-  CROOT=/home/okazakee/openmt2
+  CROOT=/workspace/openmt2
   HARNESS=$(canon "${E06_HARNESS:-$ROOT/projects/e06-testroom}")
   RUNTIME=$(canon "${E06_RUNTIME:-$ROOT/builds/devkit-dist/runtime}")
   GOLDEN_DIR=$(canon "${E06_GOLDEN_DIR:-$ROOT/test-results/e06-golden}")
@@ -245,11 +258,16 @@ if [ "${E06_HEADLESS_INNER:-}" != 1 ]; then
   forward_path_env E06_RUN_DIR dir rw
   if [ -n "${E06_TIMEOUT:-}" ]; then env_args+=(-e "E06_TIMEOUT=$E06_TIMEOUT"); fi
 
-  # artifact dir: mapped path on argv + explicit rw mount (also under ROOT)
+  # artifact dir: mapped path on argv + explicit rw mount of a FRESH staging
+  # directory for this invocation (also when the target lives under ROOT).
+  RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$-${RANDOM:-0}"
+  ART_STAGE=
   if [ -n "$ART" ]; then
     ART_C=$(map_path "$ART")
     mkdir -p -- "$ART" || die "cannot create artifact dir $ART"
-    mount_args+=(-v "$ART:$ART_C:rw")
+    ART_STAGE="$ART/.e07-staging-$RUN_ID"
+    mkdir -p -- "$ART_STAGE" || die "cannot create staging dir $ART_STAGE"
+    mount_args+=(-v "$ART_STAGE:$ART_C:rw")
     for ((i=0; i<${#args[@]}; i++)); do
       if [ "${args[$i]}" = "--artifacts" ] && [ $((i+1)) -lt ${#args[@]} ]; then
         args[$((i+1))]=$ART_C
@@ -269,13 +287,27 @@ if [ "${E06_HEADLESS_INNER:-}" != 1 ]; then
     -e XDG_CACHE_HOME=/tmp/e06-cache \
     -e PYTHONDONTWRITEBYTECODE=1 \
     -e OPENMT2_ROOT="$CROOT" \
+    -e E06_RUN_ID="$RUN_ID" \
     -e E06_HEADLESS_INNER=1 \
     -e E06_HEADLESS_IMAGE="$IMAGE" \
     "${env_args[@]}" \
     --entrypoint bash \
     "$IMAGE" \
     "$CHARNESS/ci/e06_ci_headless.sh" "$label" "${args[@]}"
-  exit $?
+  rc=$?
+
+  if [ -n "$ART_STAGE" ]; then
+    verify_mode=--require-result
+    case " ${args[*]} " in *" --selftest-only "*) verify_mode=--no-result ;; esac
+    if ! bash "$CI_DIR/verify_export.sh" "$ART_STAGE" "$RUN_ID" "$verify_mode"; then
+      echo "e06_ci_headless: exported bundle failed verification (run_id=$RUN_ID); staged files kept at $ART_STAGE" >&2
+      exit 2
+    fi
+    cp -a "$ART_STAGE"/. "$ART"/ || { echo "e06_ci_headless: publishing $ART_STAGE to $ART failed" >&2; exit 2; }
+    rm -rf -- "$ART_STAGE"
+    echo "e06_ci_headless: artifacts verified and published to $ART (run_id=$RUN_ID)"
+  fi
+  exit "$rc"
 fi
 
 # ---- inner mode: inside the headless devkit container ---------------------

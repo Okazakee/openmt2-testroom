@@ -158,11 +158,15 @@ done
 ```
 
 `ci/e06_ci_headless.sh` runs `docker run --rm --user $(id -u):$(id -g)
---network none --read-only --tmpfs /tmp -v "$ROOT:/home/okazakee/openmt2:ro"`
-plus explicit read-write bind mounts for the run dir and the artifact dir only,
-under Docker's default seccomp profile. It canonicalizes the host paths and
-refuses broad roots, paths overlapping a read-only tree (builds, pack, harness,
-runtime, stdlib, goldens) and overlapping run/artifact aliases with exit 2. It
+--network none --read-only --tmpfs /tmp -v "$ROOT:/workspace/openmt2:ro"`
+plus explicit read-write bind mounts for the run dir and the artifact staging
+dir only, under Docker's default seccomp profile. The workspace is mounted at
+the neutral container root `/workspace/openmt2` (independent of the host user);
+one `map_path` translates argv, env and mounts. It canonicalizes the host paths
+and refuses broad roots, paths overlapping a read-only tree (builds, pack,
+harness, runtime, stdlib, goldens) and overlapping run/artifact aliases with
+exit 2. `OPENMT2_ROOT` selects the workspace (runtime/defaults) and
+`E06_HARNESS` the harness used for invocation and as the pack source. It
 starts `Xvfb :99 -screen 0 1024x768x24 -nolisten tcp -ac` (container tmpfs
 only), sets `DISPLAY=:99`, unsets `WAYLAND_DISPLAY`, runs
 `ci/isolation_probe.py` (the boundary proof: only `lo`, DNS/UDP/TCP to the
@@ -172,10 +176,12 @@ outside fail, no listener, X socket on the private tmpfs) and `ci/ro_probe.py`
 `ci/e06_ci.sh --no-unshare` (selftest + nine scenarios; no `unshare -rn`
 inside the container, no `seccomp=unconfined`). `HOME`, `XDG_CACHE_HOME` and
 config writes live in the tmpfs and `PYTHONDONTWRITEBYTECODE=1` is set. The
-client C++ is unchanged: SDL initialises normally against the X server. The
-mount target `/home/okazakee/openmt2` is internal to the container; the host
-path comes from `OPENMT2_ROOT`. Expected end of each log:
-`e06_ci: OK label=<label>`.
+client C++ is unchanged: SDL initialises normally against the X server.
+Artifacts (`--artifacts DIR`) are written into a fresh per-invocation staging
+directory and verified by `ci/verify_export.sh` (run id in `env.txt` + full
+`SHA256SUMS` including `result.json`) before publication; a failed
+verification exits 2, a verified bundle keeps the test exit status (1 on
+failure). Expected end of each log: `e06_ci: OK label=<label>`.
 
 Expected similarities (golden tolerance 2 per channel, minimum similarity
 99.5 %, exact pixel samples ±1 LSB):

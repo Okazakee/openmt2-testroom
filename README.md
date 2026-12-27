@@ -98,19 +98,23 @@ Per backend label the wrapper maps to the canonical build and its own run dir
 `VK_LOADER_DRIVERS_SELECT=lvp_icd*` lavapipe + `VK_LAYER_KHRONOS_validation`;
 `gles`: `LIBGL_ALWAYS_SOFTWARE=1` `GALLIUM_DRIVER=llvmpipe`), then runs
 `ci/e06_ci.sh --label <label>` (selftest + the nine scenarios) inside the
-container. The container runs as the host uid:gid with `~/openmt2` mounted **read-only** at
-`/home/okazakee/openmt2` (no root-owned leftovers) and `--network none`; the
-isolation boundary is that empty network namespace under Docker's **default**
-seccomp profile (`seccomp=unconfined` is not used). The container root
-filesystem is read-only (`--read-only`); the only writable paths are the run
-dir, the artifact dir (when `--artifacts` is given) and the private `/tmp`
-tmpfs. `HOME`, `XDG_CACHE_HOME` and config writes go to the tmpfs and
+container. The container runs as the host uid:gid with the workspace mounted
+**read-only** at the neutral container root `/workspace/openmt2` (independent of
+the host user and of `OPENMT2_ROOT`; no root-owned leftovers) and `--network
+none`; the isolation boundary is that empty network namespace under Docker's
+**default** seccomp profile (`seccomp=unconfined` is not used). The container
+root filesystem is read-only (`--read-only`); the only writable paths are the
+run dir, the artifact staging dir (when `--artifacts` is given) and the private
+`/tmp` tmpfs. `HOME`, `XDG_CACHE_HOME` and config writes go to the tmpfs and
 `PYTHONDONTWRITEBYTECODE=1` keeps the pack free of `.pyc`. Builds, pack,
 harness, runtime, stdlib and goldens stay read-only through every alias;
 `ci/ro_probe.py` proves EROFS on each of them and write access to the leaves
-before any test runs. Host paths are canonicalized, and broad roots (`/`,
+before any test runs. Host paths are canonicalized (symlinks resolved), mapped
+by one function (`map_path`) for argv, env and mounts, and broad roots (`/`,
 `/home`, `/tmp`, `$HOME`, `$ROOT`), paths overlapping a read-only tree and
-overlapping run/artifact aliases are refused with exit 2. Headless mode passes
+overlapping run/artifact aliases are refused with exit 2. `OPENMT2_ROOT`
+selects the workspace (runtime/libs/defaults); `E06_HARNESS` selects the
+harness used for invocation **and** as the pack source. Headless mode passes
 `--no-unshare` to `e06_ci.sh` and proves the boundary with
 `ci/isolation_probe.py` before any test runs: the container must have only
 `lo`, DNS/UDP/TCP to the outside must fail, no TCP listener (or port below
@@ -127,23 +131,38 @@ container is `/usr/local/lib/python2.7` (verified against
 real session when `DISPLAY` or `WAYLAND_DISPLAY` is set. Exit codes: 0 all
 green, 1 test failed, 2 preflight/config error.
 
+Artifact export (`--artifacts DIR`): the container writes into a fresh
+per-invocation staging directory (`DIR/.e07-staging-<run_id>`); after the run
+`ci/verify_export.sh` checks that the bundle's `env.txt` carries this
+invocation's `run_id` and that the FULL `SHA256SUMS` (result.json included)
+validates, then the files are published into `DIR`. A failed verification
+exits 2 and keeps the staging directory for inspection; a test failure keeps
+exit 1 when the bundle verified. Pre-existing files in `DIR` are never
+consulted, so a lost export cannot turn green. A relative `--artifacts` path
+is resolved against the caller's directory on the host and refused if it lands
+inside a protected read-only tree (e.g. the harness checkout).
+
 | File | What |
 |---|---|
 | `ci/devkit-headless.Dockerfile` | derived devkit image: xvfb, fontconfig, fonts-noto-core, fonts-liberation, python3-pil, libvulkan1, mesa-vulkan-drivers, vulkan-validationlayers, vulkan-tools |
 | `ci/e06_ci_headless.sh` | headless wrapper: host -> docker container -> Xvfb -> `ci/e06_ci.sh` |
 | `ci/e06_ci.sh` | CI entry point (selftest + scenario suite + optional artifacts) |
 | `ci/e06_artifacts.py` | artifact/contact-sheet collector used by `e06_ci.sh --artifacts` |
+| `ci/isolation_probe.py` | in-container boundary proof (only `lo`, DNS/UDP/TCP blocked, no listener, private X socket) |
+| `ci/ro_probe.py` | EROFS proof for workspace/harness/pack/goldens/build/runtime/stdlib/rootfs and write proof for the rw leaves |
+| `ci/verify_export.sh` | verifies a staged artifact bundle (run_id + full SHA256SUMS) before publication |
 
 `fonts-noto-core` matters: the client's font lookup falls back to the default
 sans font through fontconfig, and the goldens were accepted on a host where
 that is Noto Sans (the base image only had DejaVu and `text` failed on it).
 
 Caller/CTest overrides `E06_BUILD`, `E06_RUN_DIR`, `E06_GOLDEN_DIR`,
-`E06_STDLIB`, `E06_TIMEOUT`, `E06_HARNESS` are forwarded into the container.
-Paths under `~/openmt2` keep the same absolute path inside (the workspace is
-mounted there); paths outside are bind-mounted at the same path (read-only for
-build/goldens/stdlib/harness, read-write for the run dir), so CTest's
-`E06_TESTROOM_*` settings work identically headless:
+`E06_STDLIB`, `E06_RUNTIME`, `E06_TIMEOUT`, `E06_HARNESS` are forwarded into
+the container with their paths mapped: paths under `OPENMT2_ROOT` become paths
+under `/workspace/openmt2`; paths outside are bind-mounted at the same path
+(read-only for build/goldens/stdlib/harness/runtime, read-write for the run
+dir and the artifact staging dir), so CTest's `E06_TESTROOM_*` settings work
+identically headless:
 
 ```cmake
 -DE06_TESTROOM_HARNESS=/home/okazakee/openmt2/projects/e06-testroom

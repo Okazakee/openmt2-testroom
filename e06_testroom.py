@@ -24,6 +24,11 @@ RUN_DIR = Path(os.environ.get("E06_RUN_DIR", ROOT / "test-results" / "e06-run"))
 GOLDEN_DIR = Path(os.environ.get("E06_GOLDEN_DIR", ROOT / "test-results" / "e06-golden"))
 BUILD = Path(os.environ.get("E06_BUILD", ROOT / "builds" / "client-dotnet-scripting" / "openmt2"))
 LIB_REAL = Path(os.environ.get("E06_STDLIB", RUN_DIR / "lib_real"))
+# the selected harness is the pack source; runtime libs follow OPENMT2_ROOT
+# unless E06_RUNTIME overrides
+HARNESS = Path(os.environ.get("E06_HARNESS") or (ROOT / "projects" / "e06-testroom"))
+RUNTIME = Path(os.environ.get("E06_RUNTIME") or (ROOT / "builds" / "devkit-dist" / "runtime"))
+PACK = HARNESS / "pack"
 TIMEOUT = float(os.environ.get("E06_TIMEOUT", "60"))
 TOLERANCE = 2            # per-channel difference that still counts as equal
 MIN_SIMILARITY = 99.5    # percent of pixels that must match the golden
@@ -98,8 +103,7 @@ def prepare():
     (RUN_DIR / "logs").mkdir(exist_ok=True)
     if not LIB_REAL.exists():
         sys.exit("missing CPython 2.7 stdlib at %s (E06_STDLIB)" % LIB_REAL)
-    for name, target in (("openmt2", BUILD), ("pack", ROOT / "projects" / "e06-testroom" / "pack"),
-                         ("runtime", ROOT / "builds" / "devkit-dist" / "runtime")):
+    for name, target in (("openmt2", BUILD), ("pack", PACK), ("runtime", RUNTIME)):
         link = RUN_DIR / name
         if link.is_symlink() or link.exists():
             link.unlink()
