@@ -1,0 +1,206 @@
+# Reproducing the E06 testroom suite
+
+This repository is the harness side of E06 ("serverless client testroom"):
+the synthetic scenario pack, the golden-image driver, the negative-control
+selftest, the headless CI scripts and the nine original golden PNGs. The
+client and engine changes it exercises are published as branches on the
+Okazakee forks of the OpenMT2 repositories (no pull requests opened, upstream
+untouched).
+
+Everything here plus the revisions below and two container images built from
+public sources (`ghcr.io/open-mt2/devkit:latest`, and the headless image built
+from `ci/devkit-headless.Dockerfile`) is enough to reproduce the tests on a
+fresh machine. The suite was executed end-to-end this way on 2026-12-27.
+
+## Tested revisions
+
+Forks: `https://github.com/Okazakee/{client,neoeter,neoeter-python}.git`
+(remotes: `upstream` = `https://github.com/open-mt2/<repo>.git`). Every branch
+starts at a commit of the upstream `integration/dotnet-scripting` branch.
+
+| Repo | Branch | Commits | Head | Base (upstream) |
+|---|---|---|---|---|
+| client | `feat/e06-testroom` | 8 | `ff732723d6341eb440ee7c6382c783dd3dc3db9e` | `308f6368acbfb1b01528c63b6dd935c1ac15a267` |
+| neoeter-python | `feat/ui-regression-harness` | 2 | `568281fe7b9db4dfe5b6dcf09e7d44466a35fc47` | `e7afc94c01525107b41f7377556beb8ea2872f70` |
+| neoeter-python | `feat/grpthing-motion-bindings` | 6 (the 2 above + 4 E06) | `7d1a332e129217b77b99df0d6bc75b5037548f87` | `e7afc94c01525107b41f7377556beb8ea2872f70` |
+| neoeter | `feat/vulkan-render-backend` | 16 | `3f6c574ee8986b5580c421e675e97d549d7e7860` | `4b1ed9a896466cb00f4e9f1ce25f1ddf81f71403` |
+| neoeter | `feat/e06-vk-client` | 17 (Vulkan + tested client integration + diagnostics fix) | `4cdfa85882e4ef239919b1483a2a85e5dca8111f` | `4b1ed9a896466cb00f4e9f1ce25f1ddf81f71403` |
+| neoeter | `feat/gles-render-backend` | 7 | `fce78c271b81602b9054c534c625303ca284cdfa` | `4b1ed9a896466cb00f4e9f1ce25f1ddf81f71403` |
+| neoeter | `fix/script-callback-diagnostics` | 2 | `083f384fb84f4003cbc0d946df430da4178a2279` | `4b1ed9a896466cb00f4e9f1ce25f1ddf81f71403` |
+
+What each branch carries:
+
+- **client `feat/e06-testroom`** — `Screenshot` API, non-interactive testroom
+  startup/exit path, Python host script-callback diagnostics, `OPENMT2_TESTROOM`
+  handling, CTest registration (`e06_testroom_*`), Locale feature-macro fix,
+  refreshed Python API golden data.
+- **neoeter-python `feat/ui-regression-harness`** — the UI regression harness
+  (snapshot fixture + goldens + parity test); **`feat/grpthing-motion-bindings`**
+  adds the `grpThing` motion/input bindings that the `model`/`animation`/`input`
+  scenarios call, and the diagnostics fixed in the Python host.
+- **neoeter `feat/vulkan-render-backend`** — the Vulkan backend behind
+  `IRenderBackend` (`-DNEOETER_RENDERER=VK`); **`feat/e06-vk-client`** is the
+  tested client integration (adds the final lighting parity and the callback
+  diagnostics fix; this is the recommended VK branch for review);
+  **`feat/gles-render-backend`** — the GLES backend (`-DNEOETER_RENDERER=GLES`);
+  **`fix/script-callback-diagnostics`** — the same diagnostics fix alone, as an
+  independent minimal branch on the GL reference base.
+
+Tested binaries (devkit Debug builds of these sources, byte-identical on
+rebuild and on the fresh-machine reproduction):
+
+| Variant | Sources (client + neoeter + neoeter-python) | Targets | sha256 | Bytes |
+|---|---|---|---|---|
+| GL | `feat/e06-testroom` + `fix/script-callback-diagnostics` + `feat/grpthing-motion-bindings` | 405/405 | `4ed665740eaa8af962e7ff4352d6d666c306ab2c01bf687f2d6f51d03cad743e` | 62,976,408 |
+| VK | `feat/e06-testroom` + `feat/e06-vk-client` + `feat/grpthing-motion-bindings` | 405/405 | `9ea5c8cb8a8bb12fbe84193adfcfb8ea855b17ee9f29448a727b33178ef20f3e` | 63,997,344 |
+| GLES | `feat/e06-testroom` + `feat/gles-render-backend` + `feat/grpthing-motion-bindings` | 404/404 | `0cca8a4daafeb457a03f56bd9cdb8f295435144962e38c090673e6efad83fd78` | 62,960,368 |
+
+Expected suite result: 9/9 scenarios per backend (27/27), selftest rc=0, 0 VK
+validation messages.
+
+## 1. Requirements
+
+- Linux x86_64 with Docker, `git`, GNU `bash`/`tar`, ~8 GB free disk.
+- Network needed only for `docker pull ghcr.io/open-mt2/devkit:latest`, the
+  clones, and package installation inside two Docker builds (`apt-get` for the
+  headless image and, for the VK build, `libvulkan-dev` + `glslc`). The test
+  runs themselves are offline (`--network none`, `unshare -rn` inside).
+
+## 2. Workspace layout
+
+The scripts assume the usual `openmt2` workspace layout rooted at
+`$OPENMT2_ROOT` (default `$HOME/openmt2`):
+
+```
+$ROOT/src/{client,neoeter-gl,neoeter-vk,neoeter-gles,neoeter-python}
+$ROOT/projects/e06-testroom        # this repository
+$ROOT/test-results/e06-golden      # the nine PNGs from goldens/
+$ROOT/builds/{client-dotnet-scripting,client-vk,client-gles,devkit-dist/runtime}
+```
+
+```bash
+ROOT="$HOME/openmt2"
+mkdir -p "$ROOT"/{src,projects,test-results/e06-golden,builds/devkit-dist/runtime}
+git clone https://github.com/Okazakee/openmt2-testroom.git "$ROOT/projects/e06-testroom"
+cp "$ROOT"/projects/e06-testroom/goldens/*.png "$ROOT/test-results/e06-golden/"
+(cd "$ROOT/test-results/e06-golden" && sha256sum -c "$ROOT/projects/e06-testroom/goldens/SHA256SUMS")  # 9/9 OK
+```
+
+## 3. Sources at the tested revisions
+
+```bash
+cd "$ROOT/src"
+git clone -b feat/e06-testroom https://github.com/Okazakee/client.git client
+git clone -b feat/grpthing-motion-bindings https://github.com/Okazakee/neoeter-python.git neoeter-python
+git clone https://github.com/Okazakee/neoeter.git neoeter-gl
+git clone --shared https://github.com/Okazakee/neoeter.git neoeter-vk
+git clone --shared https://github.com/Okazakee/neoeter.git neoeter-gles
+
+git -C neoeter-gl   checkout fix/script-callback-diagnostics        # 083f384
+git -C neoeter-vk   checkout feat/e06-vk-client                     # 4cdfa85
+git -C neoeter-gles checkout feat/gles-render-backend               # fce78c2
+
+# expected heads (verify)
+for r in client:ff73272 neoeter-python:7d1a332 neoeter-gl:083f384 neoeter-vk:4cdfa85 neoeter-gles:fce78c2; do
+  d=${r%%:*}; sha=${r#*:}; echo "$d $(git -C $d rev-parse --short HEAD) (expect $sha)"
+done
+```
+
+The capture environment (from the headless image) is Mesa 22.3.6 / FreeType
+2.12.1 with fonts-noto-core; that is the environment the goldens were accepted
+in. The base image has only DejaVu, and `text` drops to 99.912 similarity on
+it — the headless image adds the fonts so the suite is deterministic.
+
+## 4. Runtime libraries the driver needs
+
+```bash
+docker run --rm --entrypoint bash -v "$ROOT/builds/devkit-dist/runtime:/out" \
+  ghcr.io/open-mt2/devkit:latest -c \
+  'cp /usr/local/lib/libpython2.7.so.1.0 /usr/local/lib/libpython2.7.so /lib/x86_64-linux-gnu/libzip.so.4 /out/'
+```
+
+## 5. Build the three clients in the devkit image
+
+```bash
+build() { # label neoeter-src-dir cmake-command
+  local label=$1 nd=$2; shift 2
+  mkdir -p "$ROOT/builds/client-$label"
+  docker run --rm --entrypoint bash \
+    -v "$ROOT/src/client:/workspace/src/client:ro" \
+    -v "$ROOT/src/$nd:/workspace/src/neoeter:ro" \
+    -v "$ROOT/src/neoeter-python:/workspace/src/neoeter-python:ro" \
+    -v "$ROOT/builds/client-$label:/build" \
+    ghcr.io/open-mt2/devkit:latest -lc \
+    "set -e; $*; cmake --build /build --target openmt2 --parallel 12"
+}
+build dotnet-scripting neoeter-gl \
+  'cmake -S /workspace -B /build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON -DBUILD_TESTING=ON'
+build vk neoeter-vk \
+  'apt-get update -qq && apt-get install -y -qq --no-install-recommends libvulkan-dev glslc && cmake -S /workspace -B /build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON -DNEOETER_RENDERER=VK -DCMAKE_CXX_FLAGS="-UOPENMT2_RENDERER_GL"'
+build gles neoeter-gles \
+  'cmake -S /workspace -B /build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON -DNEOETER_RENDERER=GLES -DCMAKE_CXX_FLAGS="-UOPENMT2_RENDERER_GL"'
+```
+
+Check the resulting binaries against the sha256 table above. The builds run as
+root inside the container, so the files in the mount are root-owned; the
+headless runner only reads the binary, so no `chown` is needed.
+
+## 6. Headless image and test suite
+
+```bash
+cd "$ROOT/projects/e06-testroom"
+docker build -f ci/devkit-headless.Dockerfile -t openmt2-devkit-headless:local ci
+# or another tag: export E06_HEADLESS_IMAGE=my-headless:local
+
+for label in gl vk gles; do
+  OPENMT2_ROOT="$ROOT" bash ci/e06_ci_headless.sh "$label"
+done
+```
+
+`ci/e06_ci_headless.sh` runs `docker run --rm --user $(id -u):$(id -g)
+--network none --security-opt seccomp=unconfined --tmpfs /tmp -v
+"$ROOT:/home/okazakee/openmt2"`, starts `Xvfb :99 -screen 0 1024x768x24
+-nolisten tcp -ac`, sets `DISPLAY=:99`, unsets `WAYLAND_DISPLAY`, and runs
+`ci/e06_ci.sh` (selftest + nine scenarios inside `unshare -rn`). The client C++
+is unchanged: SDL initialises normally against the X server. The mount target
+`/home/okazakee/openmt2` is internal to the container; the host path comes from
+`OPENMT2_ROOT`. Expected end of each log: `e06_ci: OK label=<label>`.
+
+Expected similarities (golden tolerance 2 per channel, minimum similarity
+99.5 %, exact pixel samples ±1 LSB):
+
+| Scenario | GL | VK | GLES |
+|---|---|---|---|
+| clear | 100.0 | 100.0 | 100.0 |
+| ui_2d | 99.825 | 99.824 | 99.825 |
+| ui_3d | 100.0 | 100.0 | 100.0 |
+| camera | 100.0 | 100.0 | 100.0 |
+| texture | 100.0 | 100.0 | 100.0 |
+| text | 100.0 | 100.0 | 100.0 |
+| model | 100.0 | 100.0 | 100.0 |
+| animation | 100.0 | 99.85 | 99.726 |
+| input | 99.898 | 99.898 | 99.898 |
+
+Per-run artefacts (result.json, frames, logs, contact sheets) land in
+`$ROOT/test-results/e06-m4-<label>-headless`; add `--artifacts DIR` to collect
+a self-contained evidence bundle.
+
+## 7. What was verified on 2026-12-27
+
+- Fresh clones of the upstream repos at the base commits (`open-mt2/client`
+  `308f636`, `open-mt2/neoeter` `4b1ed9a`, `open-mt2/neoeter-python` `e7afc94`)
+  + patch series equal to the branches above → all six tree hashes match the
+  branch heads; the three test binaries built from them are bit-identical to
+  the sha256 values in the table.
+- Headless image built from this repository's
+  `ci/devkit-headless.Dockerfile`; `e06_ci_headless.sh gl|vk|gles` on a fresh
+  workspace → `e06_ci: OK` ×3, selftest rc=0, 9/9 `ok=True` each, similarities
+  as in the table above.
+- The nine PNGs in `goldens/` are the original accepted captures (1024x768
+  RGB), not regenerated; `goldens/SHA256SUMS` lists them.
+
+Not covered here: native desktop-session runs and host GPU driver comparisons
+(RADV/radeonsi/llvmpipe/lavapipe), which were recorded on the build host; the
+CTest/API test targets need `-DBUILD_TESTS=ON` with the superproject test
+targets built and `E06_TESTROOM_HARNESS` set (CMake variables documented in
+`README.md`).

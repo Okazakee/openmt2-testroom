@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# e06_ci.sh — E06 testroom CI entry point (E06 M4; from Agent 4's draft).
+# e06_ci.sh — E06 testroom CI entry point (E06 M4).
 #
 # Runs the E06 scenario suite offline (unshare -rn) against one client build:
 #   1. e06_testroom.py selftest   negative controls (BREAK, MUTATE)
@@ -10,7 +10,7 @@
 # Exit codes: 0 all green | 1 a test failed | 2 preflight/configuration error.
 # Headless (no display session): use ci/e06_ci_headless.sh <gl|vk|gles>,
 # which runs this script inside the devkit + Xvfb image.
-# Design: agent-workspace/E06-M4-CI.md; README.md (Headless CI).
+# See README.md (Headless CI) and REPRODUCE.md.
 set -uo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

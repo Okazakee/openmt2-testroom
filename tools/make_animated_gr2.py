@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic synthetic ANIMATED GR2 for the E06 animation scenario.
 
-Lives in projects/e06-testroom/tools/ next to make_synthetic_gr2.py (Agent 1):
+Lives in tools/ next to make_synthetic_gr2.py:
 same single raw section, same quad mesh/material, plus a two-bone skeleton
 and one animation:
 
