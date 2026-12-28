@@ -19,8 +19,8 @@
 #                          (default $OPENMT2_ROOT/builds/devkit-dist/runtime)
 #   --stdlib DIR           embedded CPython 2.7 stdlib
 #                          (default $OPENMT2_ROOT/test-results/e06-run/lib_real)
-#   --run-dir DIR          staged run directory
-#                          (default $OPENMT2_ROOT/test-results/e07-3c-interactive)
+#   --run-dir DIR          staged run directory (default: a unique directory
+#                          $OPENMT2_ROOT/test-results/e07-3c-<mode>-<YYYYMMDDTHHMMSSZ>-<pid>)
 #   --replay SEQUENCE      run a committed sequence from
 #                          pack/testroom/sequences/<SEQUENCE> instead of the
 #                          manual scene (no HUD, fixed tick, exits by itself)
@@ -48,7 +48,7 @@ HARNESS=$SCRIPT_DIR
 BUILD=
 RUNTIME=${E07_RUNTIME:-$ROOT/builds/devkit-dist/runtime}
 STDLIB=${E07_STDLIB:-$ROOT/test-results/e06-run/lib_real}
-RUN_DIR=${E07_RUN_DIR:-$ROOT/test-results/e07-3c-interactive}
+RUN_DIR=${E07_RUN_DIR:-}
 MODE=interactive
 SEQUENCE=
 TICKS=
@@ -67,10 +67,17 @@ while [ $# -gt 0 ]; do
     --ticks) TICKS=${2:?}; shift 2 ;;
     --shot) SHOT=${2:?}; shift 2 ;;
     --print-env) PRINT_ONLY=1; shift ;;
-    -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,41p' "$0"; exit 0 ;;
     *) echo "run_testroom_3c: unknown option $1 (try --help)" >&2; exit 2 ;;
   esac
 done
+
+# Default run dir: unique per invocation (mode + UTC timestamp + pid), so two
+# concurrent or consecutive default launches never share a run directory.
+# --run-dir and E07_RUN_DIR overrides keep working unchanged.
+if [ -z "$RUN_DIR" ]; then
+  RUN_DIR="$ROOT/test-results/e07-3c-$MODE-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+fi
 
 case "$BACKEND" in
   gl)   BACKEND_ENV=() ;;

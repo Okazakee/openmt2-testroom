@@ -23,10 +23,19 @@ import time
 from pathlib import Path
 
 ROOT = Path(os.environ.get("OPENMT2_ROOT") or (Path.home() / "openmt2"))
-RUN_DIR = Path(os.environ.get("E06_RUN_DIR", ROOT / "test-results" / "e06-run"))
+# Default run dir: unique per invocation (UTC timestamp + pid), so two
+# concurrent or consecutive default invocations never share a run directory.
+# An explicit E06_RUN_DIR keeps overriding it exactly as before.
+_STAMP = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+_DEFAULT_RUN_DIR = ROOT / "test-results" / ("e06-run-%s-%d" % (_STAMP, os.getpid()))
+RUN_DIR = Path(os.environ.get("E06_RUN_DIR", _DEFAULT_RUN_DIR))
 GOLDEN_DIR = Path(os.environ.get("E06_GOLDEN_DIR", ROOT / "test-results" / "e06-golden"))
 BUILD = Path(os.environ.get("E06_BUILD", ROOT / "builds" / "client-dotnet-scripting" / "openmt2"))
-LIB_REAL = Path(os.environ.get("E06_STDLIB", RUN_DIR / "lib_real"))
+# The embedded stdlib default stays the stable test-results/e06-run/lib_real
+# unless E06_STDLIB or an explicit E06_RUN_DIR points elsewhere (behaviour
+# unchanged from before the unique default run dir).
+_STDLIB_BASE = RUN_DIR if "E06_RUN_DIR" in os.environ else ROOT / "test-results" / "e06-run"
+LIB_REAL = Path(os.environ.get("E06_STDLIB", _STDLIB_BASE / "lib_real"))
 # the selected harness is the pack source; runtime libs follow OPENMT2_ROOT
 # unless E06_RUNTIME overrides
 HARNESS = Path(os.environ.get("E06_HARNESS") or (ROOT / "projects" / "e06-testroom"))
