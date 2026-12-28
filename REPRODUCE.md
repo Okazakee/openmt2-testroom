@@ -310,6 +310,28 @@ drag orbit (hover never orbits, release stops the drag), `Q`/`E` rotate,
 and the drag with no stuck movement on refocus; clean close (`Esc`/window close)
 leaves no `openmt2` process; capture screenshots and a short video per backend.
 
+Driving the manual run unattended on a Wayland session (KDE/KWin), four traps
+that all look like client defects and are not:
+
+- Never position the pointer with `ydotool mousemove --absolute`: ydotool 1.0.4
+  fakes absolute moves with a relative delta after a tracked-position reset and
+  lands at (0,0) or desyncs (upstream ydotool issue #326). With the pointer at
+  the top-left corner the click opens the Plasma application launcher instead of
+  the game window: SDL reports no mouse focus, `SDL_GetMouseState()` stays
+  (0,0), no `SDL_MOUSEBUTTONDOWN` reaches the client, and the launcher takes
+  keyboard focus so the following `Esc` closes the launcher, not the scene.
+- Position the pointer in closed loop against KWin's `workspace.cursorPos` (KWin
+  scripting over D-Bus: `org.kde.kwin.Scripting.loadScript` + `start`) and walk
+  it with relative `ydotool mousemove -x dx -y dy` steps capped at ~260 px. The
+  ydotoold device is accelerated by KWin (measured 1.3x-2.0x) and a single large
+  relative jump clamps to the screen edge.
+- Close the window through the compositor with the KWin scripting call
+  `window.closeWindow()`. It sends `xdg_toplevel.close`, the client sees
+  `SDL_WINDOWEVENT_CLOSE` and exits rc 0. `window.close()` sends nothing on the
+  wire for Wayland windows.
+- Never inject input through XTEST/XWayland under KWin Wayland: it raises the
+  `kwin_eis_prompter` permission dialog, which blocks new window mapping.
+
 Requirements: a display session for the manual mode, the devkit runtime
 libraries, the embedded CPython 2.7 stdlib and a client built from the E07
 tuple. Offline limits: the scene reads only the pack and the committed sequence
