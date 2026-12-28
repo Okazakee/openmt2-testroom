@@ -88,6 +88,12 @@ cp "$ROOT"/projects/e06-testroom/goldens/*.png "$ROOT/test-results/e06-golden/"
 (cd "$ROOT/test-results/e06-golden" && sha256sum -c "$ROOT/projects/e06-testroom/goldens/SHA256SUMS")  # 13/13 OK
 ```
 
+The driver's default run dir is a unique directory per invocation,
+`$ROOT/test-results/e06-run-<YYYYMMDDTHHMMSSZ>-<pid>/` (created on demand; the
+embedded stdlib stays at the stable `$ROOT/test-results/e06-run/lib_real`).
+`E06_RUN_DIR` overrides it unchanged, so two concurrent or consecutive default
+invocations never share a run dir.
+
 ## 3. Sources at the tested revisions
 
 ```bash
@@ -234,8 +240,12 @@ Expected similarities (golden tolerance 2 per channel, minimum similarity
 | c3_interactive | 100.0 | 100.0 | 100.0 |
 
 The four `c3_*` floors are the E06 values unchanged (`TOLERANCE=2` per channel,
-`MIN_SIMILARITY=99.5 %`, `SAMPLE_TOLERANCE=1` LSB); the observed same-backend
-re-run and cross-backend floor is 100.000 % / 0 differing pixels.
+`MIN_SIMILARITY=99.5 %`, `SAMPLE_TOLERANCE=1` LSB). Cross-backend frames are
+compared with tolerance, never byte equality: the observed cross-backend
+similarity is 100.000 % with 0 pixels over tolerance (0/1 LSB channel deltas),
+and the deterministic traces (`state/<scenario>.json`) are byte-identical across
+runs and backends; a same-backend re-run is byte-identical pass1/pass2 (trace
+bytes and frame bytes per backend).
 
 Per-run artefacts (result.json, frames, logs, contact sheets) land in
 `$ROOT/test-results/e06-m4-<label>-headless`; add `--artifacts DIR` to collect
@@ -255,8 +265,10 @@ a self-contained evidence bundle.
 - The nine E06 PNGs in `goldens/` are the original accepted captures (1024x768
   RGB), not regenerated; the four E07 3C goldens (`c3_move.png`,
   `c3_camera.png`, `c3_anim.png`, `c3_interactive.png`) were promoted in
-  Stage B2 only after all three backends passed at 100.000 % similarity;
-  `goldens/SHA256SUMS` lists all 13 (`sha256sum -c` 13/13 OK).
+  Stage B2 only after all three backends passed at 100.000 % similarity with 0
+  pixels over tolerance (0/1 LSB channel deltas); `goldens/SHA256SUMS` lists
+  all 13 (`sha256sum -c` 13/13 OK). The deterministic traces are byte-identical
+  across runs and backends.
 
 Not covered here: native desktop-session runs and host GPU driver comparisons
 (RADV/radeonsi/llvmpipe/lavapipe), which were recorded on the build host; the
@@ -275,8 +287,9 @@ across GL/VK/GLES**; E06 stays 9/9 per backend. The four new goldens
 `goldens/c3_move.png`, `goldens/c3_camera.png`, `goldens/c3_anim.png`,
 `goldens/c3_interactive.png` are promoted (new files only; `goldens/` = 9 + 4,
 `sha256sum -c` 13/13 OK) from the canonical GL candidates (`contact`, `orbit`,
-`move_mid2`, `orbit`) after VK and GLES matched at 100.000 % (0 differing
-pixels). `accept` is never run in CI.
+`move_mid2`, `orbit`) after VK and GLES matched at 100.000 % with 0 pixels over
+tolerance (0/1 LSB channel deltas; the deterministic traces are byte-identical
+across backends). `accept` is never run in CI.
 
 Build the E07 client binaries from the tuple (client `feat/e07-3c`, neoeter-python
 `feat/e07-3c`, neoeter GL/VK/GLES unchanged) into `builds/e07-{gl,vk,gles}`, then:
@@ -301,6 +314,12 @@ laptop and is the only open closure item):
 ./run_testroom_3c.sh --backend gles        # GLES
 ./run_testroom_3c.sh --replay e07_smoke.json
 ```
+
+By default each launch stages a unique run directory per invocation
+(`$OPENMT2_ROOT/test-results/e07-3c-<mode>-<YYYYMMDDTHHMMSSZ>-<pid>`);
+`--run-dir DIR` (or `E07_RUN_DIR`) selects an explicit one. Two consecutive
+default launches never share a run dir; with an explicit run dir a pre-existing
+`captures/<name>.tga` is still refused by the client (exit 3).
 
 Manual desktop checklist (GL, GLES, VK windows): real window opens in the
 native Wayland or XWayland session (no forced `SDL_VIDEODRIVER`), HUD legend
@@ -402,9 +421,12 @@ bash <evidence>/scripts/e07b2_c3_xvfb.sh gl "$HARNESS" "$RUN2" selftest-c3
 ```
 
 Determinism (`r2`, design D6): run each backend twice and compare the canonical
-trace (`state/<scenario>.json`) and frame bytes per backend; they are
-byte-identical. Cross-backend frames are compared with the golden tolerances,
-never byte equality.
+trace (`state/<scenario>.json`) and frame bytes per backend; the traces are
+byte-identical across runs and backends, and the frames are byte-identical
+pass1/pass2 per backend. Cross-backend frames are compared with tolerance
+(`TOLERANCE=2` per channel, `MIN_SIMILARITY=99.5 %`, `SAMPLE_TOLERANCE=1`),
+never byte equality; the observed cross-backend similarity is 100.000 % with 0
+pixels over tolerance (0/1 LSB channel deltas).
 
 Each c3 run writes `state/<scenario>.json` (the D6 trace) next to
 `captures/<scenario>_*.tga`; the driver converts the captures to PNG, validates

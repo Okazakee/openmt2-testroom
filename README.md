@@ -34,9 +34,15 @@ tested revisions, base commits and the reproduction procedure are in
 - Client built from the worktrees (`builds/client-dotnet-scripting/openmt2`) with
   `OPENMT2_TESTROOM` support (client branch `feat/e06-testroom`, E07 gating
   tuple `feat/e07-gating`).
-- Run dir `~/openmt2/test-results/e06-run/` with `lib` (full CPython 2.7
-  stdlib), `runtime` (devkit shared libs), `openmt2`, `pack`, `frames/` and the
-  `captures/` directory the client writes the captured TGA into.
+- Run dir: by default a unique per-invocation directory
+  `~/openmt2/test-results/e06-run-<YYYYMMDDTHHMMSSZ>-<pid>/` (created on
+  demand) with `lib` (full CPython 2.7 stdlib, default
+  `~/openmt2/test-results/e06-run/lib_real`), `runtime` (devkit shared libs),
+  `openmt2`, `pack`, `frames/` and the `captures/` directory the client writes
+  the captured TGA into. `E06_RUN_DIR` overrides the default unchanged; the
+  3C launcher defaults to `test-results/e07-3c-<mode>-<YYYYMMDDTHHMMSSZ>-<pid>`
+  and keeps `--run-dir` / `E07_RUN_DIR` overrides unchanged, so two concurrent
+  or consecutive default invocations never share a run directory.
 - Goldens in `~/openmt2/test-results/e06-golden/<scenario>.png`.
 
 ## Usage
@@ -153,6 +159,11 @@ Launch (manual, real session):
 ./run_testroom_3c.sh --replay e07_smoke.json   # replay on the desktop
 ./run_testroom_3c.sh --ticks 30 --shot smoke.tga   # bounded interactive smoke
 ```
+
+By default each launch stages a unique run directory per invocation
+(`$OPENMT2_ROOT/test-results/e07-3c-<mode>-<YYYYMMDDTHHMMSSZ>-<pid>`);
+`--run-dir DIR` (or `E07_RUN_DIR`) selects an explicit one. The capture hook
+still refuses to overwrite an existing `captures/<name>.tga` (exit 3).
 
 ### Controls (interactive)
 
@@ -280,13 +291,16 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   selftest-c3` holds their negative controls (dropped movement event,
   suppressed actor draw, frozen pose, accept refusals, missing and stale
   trace); the E06 `selftest` and its BREAK/MUTATE knobs are unchanged.
-- **Golden floors (Stage B2):** `TOLERANCE=2` per channel, `MIN_SIMILARITY=99.5 %`,
-  `SAMPLE_TOLERANCE=1` LSB; the four c3 goldens were accepted from the GL
-  candidate after all three backends passed; measured cross-backend similarity
-  against the GL golden is 100.000 % (0 differing pixels) on VK and GLES for
-  all four scenarios, and a same-backend re-run is bit-identical (trace bytes
-  and frame bytes equal per backend). Floors are never lowered to make a run
-  pass.
+- **Golden floors (Stage B2):** cross-backend frames are compared **with
+  tolerance**: `TOLERANCE=2` per channel, `MIN_SIMILARITY=99.5 %`,
+  `SAMPLE_TOLERANCE=1` LSB. The four c3 goldens were accepted from the GL
+  candidate after all three backends passed; the observed cross-backend
+  similarity against the GL golden is 100.000 % with 0 pixels over tolerance
+  (0/1 LSB channel deltas) on VK and GLES for all four scenarios. The
+  deterministic traces (`state/<scenario>.json`) are byte-identical across
+  runs and backends; a same-backend re-run is byte-identical per backend (trace
+  bytes and frame bytes equal pass1/pass2). Cross-backend frames are never
+  claimed to be byte-identical. Floors are never lowered to make a run pass.
 - **Automated reproduction (13 scenarios, 39 runs):**
 
   ```bash
@@ -302,10 +316,14 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   ```
 
   Determinism (`r2`, D6): run each backend twice and compare the canonical
-  trace (`state/<scenario>.json`) and frame bytes per backend; they must be
-  byte-identical. Cross-backend frames are compared with the golden
-  tolerances, never byte equality. `accept` is never run in CI; when a pack
-  file changes, regenerate `ci/pack.SHA256SUMS` in the same commit:
+  trace (`state/<scenario>.json`) and frame bytes per backend; the traces are
+  byte-identical across runs and backends and the frames are byte-identical
+  pass1/pass2 per backend. Cross-backend frames are compared with the golden
+  tolerances (`TOLERANCE=2` per channel, `MIN_SIMILARITY=99.5 %`,
+  `SAMPLE_TOLERANCE=1`), never byte equality; the observed cross-backend
+  similarity is 100.000 % with 0 pixels over tolerance (0/1 LSB channel
+  deltas). `accept` is never run in CI; when a pack file changes, regenerate
+  `ci/pack.SHA256SUMS` in the same commit:
 
   ```bash
   (cd pack && find . -type f | sed 's#^\./##' | LC_ALL=C sort | xargs sha256sum) > ci/pack.SHA256SUMS
