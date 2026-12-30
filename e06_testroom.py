@@ -2479,11 +2479,12 @@ def run_native(name, accept=False, candidate=False):
             image_checks.append({"name": "frame_idle_differs_from_hold",
                                  "expected": {"min_differing_px": 20},
                                  "actual": {"differing_px": d}, "pass": d >= 20})
-        if "hold_a" in pngs and "hold_b" in pngs:
-            d = native_frame_diff(pngs["hold_a"], pngs["hold_b"])
-            image_checks.append({"name": "frame_hold_a_differs_from_hold_b",
-                                 "expected": {"min_differing_px": 20},
-                                 "actual": {"differing_px": d}, "pass": d >= 20})
+        # No raw pixel diff between hold_a and hold_b: after the 90 degree
+        # orbit the yaw-270 symmetric flat quad lands at the same screen
+        # position and can render pixel-identical to hold_a.  The turn is
+        # asserted from engine observables in the trace instead:
+        # camera_orbit_applied (orbit 90), yaw_responds_90 (yaw delta
+        # 60..120 deg) and hold_b_turns (movement direction dot <= 0.5).
         if "idle" in pngs and "plateau" in pngs:
             d = native_frame_diff(pngs["idle"], pngs["plateau"])
             image_checks.append({"name": "frame_idle_differs_from_plateau",
