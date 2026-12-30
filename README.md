@@ -84,6 +84,10 @@ Environment knobs:
 | Variable | Effect |
 |---|---|
 | `E06_RUN_DIR`, `E06_GOLDEN_DIR`, `E06_BUILD`, `E06_STDLIB`, `E06_TIMEOUT` | driver overrides (per-backend run dirs/goldens, build path, stdlib, timeout) |
+
+`E06_TIMEOUT` is the per-scenario wall-clock cap in seconds (default 120). The slowest
+scenario is `c3_move` on the software backends (~7 s GL, ~26 s GLES, ~35-40 s Vulkan
+on the 4-core VM); a 40 s cap sat on the boundary under load.
 | `OPENMT2_TESTROOM_MUTATE=1` | scenario skips one bar / the text draw / the model / the motion control / the input dispatch: visual and state regression control |
 | `OPENMT2_TESTROOM_BREAK=1` | scenario raises inside `OnRender`: callback diagnostics control |
 | `OPENMT2_TESTROOM_RUN_DIR`, `OPENMT2_TESTROOM_SHOT` (set by the driver per scenario) | the validated run directory and the RELATIVE capture name handed to the client; the client writes `<run_dir>/captures/<name>` |

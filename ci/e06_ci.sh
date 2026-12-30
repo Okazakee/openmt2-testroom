@@ -21,7 +21,11 @@ ARTIFACT_DIR=
 OFFLINE=1
 DO_SELFTEST=1
 DO_RUN=1
-TIMEOUT=${E06_TIMEOUT:-40}
+# Per-scenario wall-clock cap. The slowest scenario is c3_move on the software
+# renderers: ~7 s GL, ~26 s GLES, ~35-40 s Vulkan (lavapipe) on the 4-core VM,
+# so the former 40 s default sat on the boundary and a loaded host could kill
+# a passing run.
+TIMEOUT=${E06_TIMEOUT:-120}
 SCENARIOS=()
 
 die() { echo "e06_ci: $*" >&2; exit 2; }
