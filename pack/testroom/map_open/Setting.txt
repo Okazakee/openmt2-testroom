@@ -1,0 +1,7 @@
+ScriptType	MapSetting
+ViewRadius	1
+CellScale	1
+HeightScale	1.0
+MapSize	1	1
+TextureSet	"textureset/testroom_texset.txt"
+Environment	"environment.msenv"

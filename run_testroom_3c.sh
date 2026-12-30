@@ -109,6 +109,7 @@ mkdir -p "$RUN_DIR/captures" "$RUN_DIR/logs"
 RUN_DIR=$(cd "$RUN_DIR" && pwd)
 ln -sfn "$BUILD" "$RUN_DIR/openmt2"
 ln -sfn "$HARNESS/pack" "$RUN_DIR/pack"
+[ -d "$HARNESS/pack/testroom/textureset" ] && ln -sfn "$HARNESS/pack/testroom/textureset" "$RUN_DIR/textureset"
 ln -sfn "$RUNTIME" "$RUN_DIR/runtime"
 ln -sfn "$STDLIB" "$RUN_DIR/lib"
 

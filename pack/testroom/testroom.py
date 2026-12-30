@@ -1775,6 +1775,13 @@ def native_read_sequence(name):
         if isinstance(rotation, bool) or not isinstance(rotation, (int, float)):
             raise RuntimeError("native: phase %s camera_rotation %r is not numeric"
                                % (phase_id, rotation))
+        goto = entry.get("goto")
+        if goto is not None:
+            if (not isinstance(goto, list) or len(goto) != 2
+                    or not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                               for v in goto)):
+                raise RuntimeError("native: phase %s goto %r is not [x, y]"
+                                   % (phase_id, goto))
         total += ticks
     captures = parsed.get("captures", [])
     if not isinstance(captures, list):
@@ -1812,7 +1819,8 @@ def native_read_sequence(name):
 
 
 class NativeScene(object):
-    def __init__(self, sequence, meta, distance, pitch, look_height):
+    def __init__(self, sequence, meta, distance, pitch, look_height,
+                 spawn=None, map_cfg=None, map_probe=None):
         self.hWnd = wndMgr.Register(self, "GAME")
         wndMgr.SetName(self.hWnd, "R10Native3C")
         wndMgr.SetWindowPosition(self.hWnd, 0, 0)
@@ -1825,13 +1833,22 @@ class NativeScene(object):
         self.cam_distance = distance
         self.cam_pitch = pitch
         self.cam_look_height = look_height
+        self.spawn = tuple(spawn) if spawn is not None else tuple(NATIVE_SPAWN)
+        self.map_cfg = map_cfg
+        self.map_probe = map_probe
+        self.goto_calls = []
+        self.last_phase_index = -1
         self.plan = []
         for phase_index in range(len(sequence["phases"])):
             phase = sequence["phases"][phase_index]
+            goto = phase.get("goto")
+            if goto is not None:
+                goto = (int(goto[0]), int(goto[1]))
             for _ in range(phase["ticks"]):
                 self.plan.append((str(phase["id"]), phase_index,
                                   [str(k) for k in phase.get("keys", [])],
-                                  float(phase.get("camera_rotation", 0.0))))
+                                  float(phase.get("camera_rotation", 0.0)),
+                                  goto))
         self.captures_by_tick = {}
         for entry in sequence.get("captures", []):
             self.captures_by_tick.setdefault(entry["tick"], []).append(entry)
@@ -1878,7 +1895,14 @@ class NativeScene(object):
             self.finish()
             app.Exit()
             return
-        phase_id, _phase_index, keys, camera_rotation = self.plan[tick]
+        phase_id, phase_index, keys, camera_rotation, goto = self.plan[tick]
+        if goto is not None and phase_index != self.last_phase_index:
+            charmod.MoveToDestPosition(self.vid, goto[0], goto[1])
+            self.goto_calls.append({"tick": tick, "phase": phase_id,
+                                    "dest": [goto[0], goto[1]]})
+            print("NATIVE goto tick=%d phase=%s dest=%d,%d"
+                  % (tick, phase_id, goto[0], goto[1]))
+        self.last_phase_index = phase_index
         if keys != self.held_keys:
             for key in self.held_keys:
                 if key not in keys:
@@ -1941,6 +1965,8 @@ class NativeScene(object):
 
 
 def native_finalize(window):
+    if window.map_cfg is not None:
+        return native_map_finalize(window)
     ticks = window.trace_ticks
     assertions = []
 
@@ -2156,11 +2182,332 @@ def native_finalize(window):
     return failed
 
 
+def native_map_finalize(window):
+    ticks = window.trace_ticks
+    mcfg = window.map_cfg
+    plateau = mcfg["plateau"]
+    wall = mcfg["wall"]
+    block_line = float(wall["block_line_y"])
+    block = bool(mcfg.get("block"))
+    assertions = []
+
+    def add(name, expected, actual, tolerance, passed):
+        assertions.append({"name": name, "expected": expected, "actual": actual,
+                           "tolerance": tolerance, "pass": bool(passed)})
+
+    def rows(phase_id):
+        return [r for r in ticks if r["phase"] == phase_id]
+
+    def disp(rows_list):
+        if len(rows_list) < 2:
+            return None
+        a = rows_list[0]["actor"]
+        b = rows_list[-1]["actor"]
+        return (b["x"] - a["x"], b["y"] - a["y"])
+
+    add("framebuffer_dims", [NATIVE_SCREEN_W, NATIVE_SCREEN_H],
+        list(window.framebuffer), 0,
+        list(window.framebuffer) == [NATIVE_SCREEN_W, NATIVE_SCREEN_H])
+
+    bad_vid = [r["index"] for r in ticks
+               if r["actor"]["has"] != 1 or r["actor"]["vid"] != NATIVE_VID]
+    add("actor_vid_present", {"vid": NATIVE_VID, "has": 1},
+        {"missing_ticks": bad_vid}, 0, bool(ticks) and not bad_vid)
+
+    spawn = window.spawn
+    first = ticks[0]["actor"] if ticks else None
+    spawn_ok = (first is not None
+                and abs(first["x"] - spawn[0]) <= 0.01
+                and abs(first["y"] - spawn[1]) <= 0.01
+                and abs(first["z"] - spawn[2]) <= 0.01)
+    add("spawn_position", [spawn[0], spawn[1], spawn[2]],
+        [first["x"], first["y"], first["z"]] if first else None, 0.01, spawn_ok)
+
+    probes = window.map_probe or {}
+    pz = probes.get("plateau")
+    fz = probes.get("floor")
+    add("map_height_probes",
+        {"plateau": plateau["z"], "floor": 0.0},
+        {"plateau": pz[2] if pz else None, "floor": fz[2] if fz else None},
+        1.0,
+        pz is not None and fz is not None
+        and abs(pz[2] - plateau["z"]) <= 1.0 and abs(fz[2]) <= 1.0)
+
+    idle = rows("idle_start")
+    idle_range = [0.0, 0.0, 0.0]
+    for axis, key in ((0, "x"), (1, "y"), (2, "z")):
+        values = [r["actor"][key] for r in idle]
+        if values:
+            idle_range[axis] = max(values) - min(values)
+    add("idle_stationary", {"max_range": 0.05}, {"range": idle_range}, 0.05,
+        bool(idle) and max(idle_range) <= 0.05)
+
+    hp = rows("hold_plateau")
+    hp_disp = disp(hp)
+    hp_dist = math.hypot(hp_disp[0], hp_disp[1]) if hp_disp else 0.0
+    hp_z = [r["actor"]["z"] for r in hp]
+    add("plateau_height_on_actor",
+        {"z": plateau["z"], "min_y": plateau["y0"], "min_distance": 40.0},
+        {"z_min": min(hp_z) if hp_z else None,
+         "z_max": max(hp_z) if hp_z else None,
+         "distance": native_r6(hp_dist),
+         "end_y": hp[-1]["actor"]["y"] if hp else None},
+        1.5,
+        bool(hp) and hp_dist >= 40.0
+        and min(hp_z) >= plateau["z"] - 1.5 and max(hp_z) <= plateau["z"] + 1.5
+        and hp[-1]["actor"]["y"] >= plateau["y0"])
+
+    sp = rows("settle_plateau")
+    sp_disp = disp(sp)
+    sp_dist = math.hypot(sp_disp[0], sp_disp[1]) if sp_disp else 0.0
+    sp_tol = max(0.5, 0.03 * hp_dist)
+    add("release_plateau_stops", {"max_distance": native_r6(sp_tol)},
+        {"distance": native_r6(sp_dist)}, 0.01,
+        sp_disp is not None and sp_dist <= sp_tol)
+
+    hf = rows("hold_to_floor")
+    hf_disp = disp(hf)
+    hf_dist = math.hypot(hf_disp[0], hf_disp[1]) if hf_disp else 0.0
+    hf_end = hf[-1]["actor"] if hf else None
+    add("height_crosses_to_floor",
+        {"end_z": 0.0, "end_y_at_most": plateau["y0"] - 100.0, "min_distance": 120.0},
+        {"z": hf_end["z"] if hf_end else None,
+         "y": hf_end["y"] if hf_end else None,
+         "distance": native_r6(hf_dist)},
+        1.0,
+        hf_end is not None and abs(hf_end["z"]) <= 1.0
+        and hf_end["y"] <= plateau["y0"] - 100.0 and hf_dist >= 120.0)
+
+    sf = rows("settle_floor")
+    sf_disp = disp(sf)
+    sf_dist = math.hypot(sf_disp[0], sf_disp[1]) if sf_disp else 0.0
+    sf_tol = max(0.5, 0.03 * hf_dist)
+    add("release_floor_stops", {"max_distance": native_r6(sf_tol)},
+        {"distance": native_r6(sf_dist)}, 0.01,
+        sf_disp is not None and sf_dist <= sf_tol)
+
+    fl = rows("hold_floor")
+    fl_disp = disp(fl)
+    fl_dist = math.hypot(fl_disp[0], fl_disp[1]) if fl_disp else 0.0
+    fl_z = [abs(r["actor"]["z"]) for r in fl]
+    add("free_floor_hold_advances",
+        {"min_distance": 60.0, "max_abs_z": 1.0,
+         "end_y_at_least": block_line + 30.0},
+        {"distance": native_r6(fl_dist),
+         "max_abs_z": max(fl_z) if fl_z else None,
+         "end_y": fl[-1]["actor"]["y"] if fl else None},
+        1.0,
+        bool(fl) and fl_dist >= 60.0 and max(fl_z) <= 1.0
+        and fl[-1]["actor"]["y"] >= block_line + 30.0)
+
+    sf2 = rows("settle_floor_2")
+    sf2_disp = disp(sf2)
+    sf2_dist = math.hypot(sf2_disp[0], sf2_disp[1]) if sf2_disp else 0.0
+    sf2_tol = max(0.5, 0.03 * fl_dist)
+    add("release_floor_2_stops", {"max_distance": native_r6(sf2_tol)},
+        {"distance": native_r6(sf2_dist)}, 0.01,
+        sf2_disp is not None and sf2_dist <= sf2_tol)
+
+    hw = rows("hold_wall")
+    hw_disp = disp(hw)
+    hw_dist = math.hypot(hw_disp[0], hw_disp[1]) if hw_disp else 0.0
+    hw_y = [r["actor"]["y"] for r in hw]
+    tail = hw[-10:] if len(hw) >= 10 else hw
+    tail_range = 0.0
+    if tail:
+        ys = [r["actor"]["y"] for r in tail]
+        tail_range = max(ys) - min(ys)
+    if block:
+        add("wall_blocks_advance",
+            {"min_y_at_least": block_line - 0.5,
+             "min_y_at_most": block_line + 30.0,
+             "stop_tail_range": 0.5, "min_distance": 80.0},
+            {"min_y": min(hw_y) if hw_y else None,
+             "end_y": hw[-1]["actor"]["y"] if hw else None,
+             "tail_range": native_r6(tail_range),
+             "distance": native_r6(hw_dist)},
+            0.5,
+            bool(hw) and min(hw_y) >= block_line - 0.5
+            and min(hw_y) <= block_line + 30.0 and tail_range <= 0.5
+            and hw_dist >= 80.0)
+    else:
+        add("wall_open_crosses",
+            {"min_y_at_most": block_line - 40.0, "min_distance": 250.0},
+            {"min_y": min(hw_y) if hw_y else None,
+             "end_y": hw[-1]["actor"]["y"] if hw else None,
+             "distance": native_r6(hw_dist)},
+            0.5,
+            bool(hw) and min(hw_y) <= block_line - 40.0 and hw_dist >= 250.0)
+
+    rc = rows("rotate_cam")
+    rc_disp = disp(rc)
+    rc_dist = math.hypot(rc_disp[0], rc_disp[1]) if rc_disp else 0.0
+    add("camera_orbit_applied", {"start": 0.0, "orbit": 180.0},
+        {"start": ticks[0]["camera"]["params"][2] if ticks else None,
+         "orbit": rc[-1]["camera"]["params"][2] if rc else None,
+         "actor_move": native_r6(rc_dist)},
+        0.5,
+        bool(rc) and abs(rc[-1]["camera"]["params"][2] - 180.0) <= 0.5
+        and rc_dist <= 0.5 and bool(ticks)
+        and abs(ticks[0]["camera"]["params"][2]) <= 0.5)
+
+    aw = rows("hold_away")
+    aw_disp = disp(aw)
+    aw_dist = math.hypot(aw_disp[0], aw_disp[1]) if aw_disp else 0.0
+    wall_end_y = hw[-1]["actor"]["y"] if hw else None
+    add("turn_away_moves",
+        {"min_distance": 60.0, "min_dy": 50.0},
+        {"distance": native_r6(aw_dist),
+         "dy": native_r6(aw_disp[1]) if aw_disp else None,
+         "wall_end_y": wall_end_y,
+         "end_y": aw[-1]["actor"]["y"] if aw else None},
+        0.5,
+        bool(aw) and aw_dist >= 60.0 and aw_disp is not None
+        and aw_disp[1] >= 50.0 and wall_end_y is not None
+        and aw[-1]["actor"]["y"] >= wall_end_y + 50.0)
+
+    sa = rows("settle_away")
+    sa_disp = disp(sa)
+    sa_dist = math.hypot(sa_disp[0], sa_disp[1]) if sa_disp else 0.0
+    sa_tol = max(0.5, 0.03 * aw_dist)
+    add("release_away_stops", {"max_distance": native_r6(sa_tol)},
+        {"distance": native_r6(sa_dist)}, 0.01,
+        sa_disp is not None and sa_dist <= sa_tol)
+
+    goto_phase = None
+    for phase in window.sequence["phases"]:
+        if phase["id"] == "goto":
+            goto_phase = phase
+            break
+    if goto_phase is not None:
+        gt = rows("goto")
+        dest = goto_phase["goto"]
+        start = gt[0]["actor"] if gt else None
+        end = gt[-1]["actor"] if gt else None
+        start_d = math.hypot(start["x"] - dest[0], start["y"] - dest[1]) if start else 0.0
+        end_d = math.hypot(end["x"] - dest[0], end["y"] - dest[1]) if end else None
+        steps = []
+        for idx in range(1, len(gt)):
+            a = gt[idx - 1]["actor"]
+            b = gt[idx]["actor"]
+            steps.append(math.hypot(b["x"] - a["x"], b["y"] - a["y"]))
+        max_step = max(steps) if steps else 0.0
+        first_step = steps[0] if steps else 0.0
+        add("goto_arrives_without_snap",
+            {"dest": [int(dest[0]), int(dest[1])], "max_end_distance": 12.0,
+             "min_start_distance": 100.0, "max_step": 15.0,
+             "max_first_step": 20.0, "goto_calls": 1},
+            {"start_distance": native_r6(start_d),
+             "end_distance": native_r6(end_d) if end_d is not None else None,
+             "max_step": native_r6(max_step),
+             "first_step": native_r6(first_step),
+             "goto_calls": len(window.goto_calls)},
+            0.0,
+            start is not None and end is not None and start_d >= 100.0
+            and end_d is not None and end_d <= 12.0
+            and max_step <= 15.0 and first_step <= 20.0
+            and len(window.goto_calls) == 1)
+
+    offline_bad = [r["index"] for r in ticks if r["offline"]["connected"] != 0]
+    add("offline_not_connected", {"connected": 0},
+        {"bad_ticks": offline_bad}, 0, bool(ticks) and not offline_bad)
+
+    add("tick_counts",
+        {"ticks": len(window.plan), "updates": len(window.plan),
+         "captures": len(window.sequence.get("captures", []))},
+        {"ticks": len(ticks), "updates": window.updates,
+         "captures": window.captures}, 0,
+        len(ticks) == len(window.plan) and window.updates == len(window.plan)
+        and window.captures == len(window.sequence.get("captures", [])))
+
+    checkpoints = {}
+    for phase_id in [str(p["id"]) for p in window.sequence["phases"]]:
+        rows_p = rows(phase_id)
+        if not rows_p:
+            continue
+        rec = rows_p[-1]
+        d = disp(rows_p)
+        checkpoints[phase_id] = {
+            "tick": rec["index"],
+            "actor": dict(rec["actor"]),
+            "camera": dict(rec["camera"]),
+            "engine_time": rec["engine_time"],
+            "displacement": [native_r6(d[0]), native_r6(d[1])] if d else None,
+        }
+
+    failed = [a["name"] for a in assertions if not a["pass"]]
+    doc = {
+        "schema": NATIVE_TRACE_SCHEMA,
+        "scenario": window.scenario,
+        "sequence": {"id": window.sequence_meta.get("id", ""),
+                     "sha256": window.sequence_meta.get("sha256", ""),
+                     "bytes": window.sequence_meta.get("bytes", 0)},
+        "actor": {"vid": window.vid, "spawn": [native_r6(spawn[0]), native_r6(spawn[1]),
+                                               native_r6(spawn[2])],
+                  "race": 0,
+                  "path": "background.Initialize/LoadMap + chrmgr.CreateRace/SelectRace/"
+                          "LoadLocalRaceData + chr.CreateInstance"},
+        "camera": {"distance": native_r6(window.cam_distance),
+                   "pitch": native_r6(window.cam_pitch),
+                   "height": native_r6(window.cam_look_height)},
+        "map": {"name": mcfg["name"], "block": block,
+                "tile": list(mcfg.get("tile", [0, 0])),
+                "plateau": mcfg["plateau"], "wall": mcfg["wall"],
+                "probes": window.map_probe or {}},
+        "goto": window.goto_calls,
+        "framebuffer": [int(window.framebuffer[0]), int(window.framebuffer[1])],
+        "counts": {"ticks": len(ticks), "plan": len(window.plan),
+                   "updates": window.updates, "renders": window.renders,
+                   "captures": window.captures},
+        "checkpoints": checkpoints,
+        "captures": window.capture_log,
+        "ticks": ticks,
+        "assertions": assertions,
+        "exit": {"reason": window.exit_reason, "failed": failed},
+    }
+    state_dir = os.path.join(E07_RUN_DIR, E07_STATE_DIR)
+    if not os.path.isdir(state_dir):
+        os.makedirs(state_dir)
+    path = os.path.join(state_dir, window.scenario + ".json")
+    handle = open(path, "wb")
+    try:
+        handle.write(json.dumps(doc, sort_keys=True, indent=1))
+        handle.write(chr(10))
+    finally:
+        handle.close()
+    print("NATIVE trace scenario=%s path=%s ticks=%d assertions=%d failed=%s reason=%s"
+          % (window.scenario, path, len(ticks), len(assertions),
+             ",".join(failed) or "-", window.exit_reason))
+    return failed
+
+
 def native_run():
     seq_name = E07_SEQUENCE
     sequence, meta = native_read_sequence(seq_name)
+    spawn_cfg = sequence.get("actor", {}).get("spawn", list(NATIVE_SPAWN))
+    spawn = (float(spawn_cfg[0]), float(spawn_cfg[1]),
+             float(spawn_cfg[2]) if len(spawn_cfg) > 2 else 0.0)
     app.Create("OpenMT2 Testroom Native", NATIVE_SCREEN_W, NATIVE_SCREEN_H, 1)
     wndMgr.SetScreenSize(NATIVE_SCREEN_W, NATIVE_SCREEN_H)
+    map_cfg = sequence.get("map")
+    map_probe = None
+    if map_cfg is not None:
+        if not isinstance(map_cfg, dict) or not isinstance(map_cfg.get("name"), basestring):
+            raise RuntimeError("native: map section needs a relative name")
+        # P3-1/R10 C: background.Initialize + LoadMap after app creation and
+        # BEFORE the actor exists.  LoadMap hides failures, so the scenario
+        # only relies on observable map behaviour (height, block, probes).
+        import background
+        background.Initialize()
+        background.LoadMap(str(map_cfg["name"]), spawn[0], spawn[1], 0.0)
+        probes = map_cfg.get("probes", {})
+        map_probe = {}
+        for label in sorted(probes.keys()):
+            probe = probes[label]
+            map_probe[label] = [int(probe[0]), int(probe[1]),
+                                native_r6(background.GetHeight(float(probe[0]),
+                                                               float(probe[1])))]
+        print("NATIVE map name=%s probes=%s" % (map_cfg["name"], str(map_probe)))
     chrmgr.CreateRace(0)
     chrmgr.SelectRace(0)
     chrmgr.LoadLocalRaceData(NATIVE_MSM)
@@ -2175,7 +2522,7 @@ def native_run():
     if not charmod.HasInstance(NATIVE_VID):
         raise RuntimeError("native: actor %d was not created" % NATIVE_VID)
     charmod.SelectInstance(NATIVE_VID)
-    charmod.SetPixelPosition(NATIVE_SPAWN[0], NATIVE_SPAWN[1], NATIVE_SPAWN[2])
+    charmod.SetPixelPosition(spawn[0], spawn[1], spawn[2])
     charmod.SetDirection(charmod.DIR_NORTH)
     player.SetMainCharacterIndex(NATIVE_VID)
     cam_cfg = sequence.get("camera", {})
@@ -2183,12 +2530,13 @@ def native_run():
     pitch = float(cam_cfg.get("pitch", 24.0))
     look_height = float(cam_cfg.get("height", 95.0))
     app.SetCamera(distance, pitch, 0.0, look_height)
-    scene = NativeScene(sequence, meta, distance, pitch, look_height)
+    scene = NativeScene(sequence, meta, distance, pitch, look_height,
+                        spawn=spawn, map_cfg=map_cfg, map_probe=map_probe)
     screen = (wndMgr.GetScreenWidth(), wndMgr.GetScreenHeight())
     win = (wndMgr.GetWindowWidth(scene.hWnd), wndMgr.GetWindowHeight(scene.hWnd))
     scene.framebuffer = (screen[0], screen[1])
     print("NATIVE init actor=%d spawn=%s model=%s motions=%s screen=%s window=%s"
-          % (NATIVE_VID, str(NATIVE_SPAWN), NATIVE_MSM,
+          % (NATIVE_VID, str(spawn), NATIVE_MSM,
              ",".join(NATIVE_ENV[i][1] for i in range(len(NATIVE_ENV))),
              str(screen), str(win)))
     if screen != (NATIVE_SCREEN_W, NATIVE_SCREEN_H):

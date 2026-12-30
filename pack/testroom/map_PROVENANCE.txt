@@ -1,0 +1,15 @@
+P3-1/R10 synthetic outdoor map fixtures (generated, original data).
+
+pack/testroom/map, pack/testroom/map_open and
+pack/testroom/textureset/testroom_texset.txt are produced by
+tools/make_map_tile.py (stdlib only, deterministic). They contain no
+asset, heightmap, attribute map or texture extracted from any game
+pack: the geometry is a flat floor with one raised plateau and one
+full-width ATTRIBUTE_BLOCK strip; the only texture referenced is the
+existing synthetic pack/testroom/tile.tga.
+
+map and map_open differ only in attr.atr (the block bit rows are zeroed
+in map_open). Regenerate with:
+  python3 tools/make_map_tile.py
+  python3 tools/make_map_tile.py --check
+and refresh ci/pack.SHA256SUMS with the README command in the same commit.

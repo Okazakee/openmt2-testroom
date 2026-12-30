@@ -243,6 +243,15 @@ def prepare():
     if lib.is_symlink() or lib.exists():
         lib.unlink()
     lib.symlink_to(LIB_REAL)
+    # MapSetting.txt resolves TextureSet through the pack manager (loose
+    # files are CWD-relative); the map fixture keeps it under
+    # pack/testroom/textureset and Setting.txt names textureset/<file>.
+    texlink = RUN_DIR / "textureset"
+    if texlink.is_symlink() or texlink.exists():
+        texlink.unlink()
+    texset = PACK / "testroom" / "textureset"
+    if texset.is_dir():
+        texlink.symlink_to(texset)
 
 
 def similarity(a_path, b_path):
@@ -1809,7 +1818,7 @@ def run_c3(name, accept=False, candidate=False):
 # checks from the trace alone, checks the captured frames and compares the
 # canonical frame against the golden.
 # ===========================================================================
-NATIVE_SCENARIOS = ["c3_native_move"]
+NATIVE_SCENARIOS = ["c3_native_move", "c3_native_map", "c3_native_map_open"]
 NATIVE_SEQUENCE_SCHEMA = "e07-native-replay-1"
 NATIVE_TRACE_SCHEMA = "e07-native-trace-1"
 NATIVE_SCENE_ASSERTIONS = [
@@ -1818,6 +1827,17 @@ NATIVE_SCENE_ASSERTIONS = [
     "camera_orbit_applied", "yaw_responds_90", "hold_b_turns",
     "release_b_stops", "idle_move_idle_transitions",
     "camera_target_follows_actor", "offline_not_connected", "tick_counts",
+]
+# P3-1/R10 step 2: synthetic one-tile outdoor map witnesses (plateau height,
+# ATTRIBUTE_BLOCK wall on/off, free-floor hold/release, turn-away, goto).
+NATIVE_MAP_SCENE_ASSERTIONS = [
+    "framebuffer_dims", "actor_vid_present", "spawn_position",
+    "map_height_probes", "idle_stationary", "plateau_height_on_actor",
+    "release_plateau_stops", "height_crosses_to_floor", "release_floor_stops",
+    "free_floor_hold_advances", "release_floor_2_stops", "wall_blocks_advance",
+    "wall_open_crosses", "camera_orbit_applied", "turn_away_moves",
+    "release_away_stops", "goto_arrives_without_snap",
+    "offline_not_connected", "tick_counts",
 ]
 
 
@@ -1942,6 +1962,8 @@ def validate_native_trace(doc, name, sequence, seq_sha):
 
 def native_trace_checks(doc, name, sequence):
     """Independent assertions re-evaluated from the trace alone."""
+    if isinstance(sequence.get("map"), dict):
+        return native_map_trace_checks(doc, name, sequence)
     checks = []
 
     def add(label, expected, actual, passed):
@@ -2065,6 +2087,229 @@ def native_trace_checks(doc, name, sequence):
     return checks
 
 
+def native_map_trace_checks(doc, name, sequence):
+    """Independent assertions re-evaluated from the map trace alone."""
+    checks = []
+
+    def add(label, expected, actual, passed):
+        checks.append({"name": label, "expected": expected, "actual": actual,
+                       "pass": bool(passed)})
+
+    ticks = doc.get("ticks") or []
+    if not ticks:
+        add("trace_ticks", {"min": 1}, {"ticks": 0}, False)
+        return checks
+    mcfg = sequence.get("map") or {}
+    plateau = mcfg.get("plateau") or {}
+    wall = mcfg.get("wall") or {}
+    block_line = float(wall.get("block_line_y", 0.0))
+    block = bool(mcfg.get("block"))
+    spawn = sequence.get("actor", {}).get("spawn", [0, 0, 0])
+
+    def rows(phase_id):
+        out = []
+        index = 0
+        for phase in sequence["phases"]:
+            chunk = ticks[index:index + phase["ticks"]]
+            if phase["id"] == phase_id:
+                out = chunk
+            index += phase["ticks"]
+        return out
+
+    def move(rows_list):
+        if len(rows_list) < 2:
+            return 0.0, (0.0, 0.0)
+        a = rows_list[0]["actor"]
+        b = rows_list[-1]["actor"]
+        dx = b["x"] - a["x"]
+        dy = b["y"] - a["y"]
+        return math.hypot(dx, dy), (dx, dy)
+
+    bad_vid = [rec["index"] for rec in ticks
+               if rec["actor"].get("has") != 1 or rec["actor"].get("vid") != 1]
+    add("actor_vid_exists", {"vid": 1, "has": 1}, {"bad_ticks": bad_vid}, not bad_vid)
+
+    first = ticks[0]["actor"]
+    add("spawn_position", spawn, [first.get("x"), first.get("y"), first.get("z")],
+        abs(first["x"] - spawn[0]) <= 0.01 and abs(first["y"] - spawn[1]) <= 0.01
+        and abs(first["z"] - spawn[2]) <= 0.01)
+
+    probes = (doc.get("map") or {}).get("probes") or {}
+    pz = probes.get("plateau")
+    fz = probes.get("floor")
+    add("map_height_probes",
+        {"plateau": plateau.get("z"), "floor": 0.0},
+        {"plateau": pz[2] if isinstance(pz, list) and len(pz) == 3 else None,
+         "floor": fz[2] if isinstance(fz, list) and len(fz) == 3 else None},
+        isinstance(pz, list) and isinstance(fz, list)
+        and abs(pz[2] - plateau.get("z", 0.0)) <= 1.0 and abs(fz[2]) <= 1.0)
+
+    idle = rows("idle_start")
+    idle_range = [0.0, 0.0, 0.0]
+    for axis, key in ((0, "x"), (1, "y"), (2, "z")):
+        values = [row["actor"][key] for row in idle]
+        if values:
+            idle_range[axis] = max(values) - min(values)
+    add("idle_stationary", {"max_range": 0.05}, {"range": idle_range},
+        bool(idle) and max(idle_range) <= 0.05)
+
+    hp = rows("hold_plateau")
+    hp_dist, _hp_vec = move(hp)
+    hp_z = [row["actor"]["z"] for row in hp]
+    add("plateau_height_on_actor",
+        {"z": plateau.get("z"), "min_distance": 40.0},
+        {"z_min": min(hp_z) if hp_z else None, "z_max": max(hp_z) if hp_z else None,
+         "distance": round(hp_dist, 4)},
+        bool(hp) and hp_dist >= 40.0
+        and min(hp_z) >= plateau.get("z", 0.0) - 1.5
+        and max(hp_z) <= plateau.get("z", 0.0) + 1.5
+        and hp[-1]["actor"]["y"] >= plateau.get("y0", 0.0))
+
+    sp_dist, _sp_vec = move(rows("settle_plateau"))
+    sp_tol = max(0.5, 0.03 * hp_dist)
+    add("release_plateau_stops", {"max_distance": round(sp_tol, 4)},
+        {"distance": round(sp_dist, 4)}, sp_dist <= sp_tol)
+
+    hf = rows("hold_to_floor")
+    hf_dist, _hf_vec = move(hf)
+    hf_end = hf[-1]["actor"] if hf else None
+    add("height_crosses_to_floor",
+        {"end_z": 0.0, "min_distance": 120.0},
+        {"z": hf_end["z"] if hf_end else None,
+         "y": hf_end["y"] if hf_end else None,
+         "distance": round(hf_dist, 4)},
+        hf_end is not None and abs(hf_end["z"]) <= 1.0
+        and hf_end["y"] <= plateau.get("y0", 0.0) - 100.0 and hf_dist >= 120.0)
+
+    sf_dist, _sf_vec = move(rows("settle_floor"))
+    sf_tol = max(0.5, 0.03 * hf_dist)
+    add("release_floor_stops", {"max_distance": round(sf_tol, 4)},
+        {"distance": round(sf_dist, 4)}, sf_dist <= sf_tol)
+
+    fl = rows("hold_floor")
+    fl_dist, _fl_vec = move(fl)
+    fl_z = [abs(row["actor"]["z"]) for row in fl]
+    add("free_floor_hold_advances",
+        {"min_distance": 60.0, "max_abs_z": 1.0,
+         "end_y_at_least": round(block_line + 30.0, 4)},
+        {"distance": round(fl_dist, 4),
+         "max_abs_z": max(fl_z) if fl_z else None,
+         "end_y": fl[-1]["actor"]["y"] if fl else None},
+        bool(fl) and fl_dist >= 60.0 and max(fl_z) <= 1.0
+        and fl[-1]["actor"]["y"] >= block_line + 30.0)
+
+    sf2_dist, _sf2_vec = move(rows("settle_floor_2"))
+    sf2_tol = max(0.5, 0.03 * fl_dist)
+    add("release_floor_2_stops", {"max_distance": round(sf2_tol, 4)},
+        {"distance": round(sf2_dist, 4)}, sf2_dist <= sf2_tol)
+
+    hw = rows("hold_wall")
+    hw_dist, _hw_vec = move(hw)
+    hw_y = [row["actor"]["y"] for row in hw]
+    tail = hw[-10:] if len(hw) >= 10 else hw
+    tail_range = 0.0
+    if tail:
+        ys = [row["actor"]["y"] for row in tail]
+        tail_range = max(ys) - min(ys)
+    if block:
+        add("wall_blocks_advance",
+            {"min_y_at_least": round(block_line - 0.5, 4),
+             "min_y_at_most": round(block_line + 30.0, 4),
+             "stop_tail_range": 0.5, "min_distance": 80.0},
+            {"min_y": min(hw_y) if hw_y else None,
+             "end_y": hw[-1]["actor"]["y"] if hw else None,
+             "tail_range": round(tail_range, 4),
+             "distance": round(hw_dist, 4)},
+            bool(hw) and min(hw_y) >= block_line - 0.5
+            and min(hw_y) <= block_line + 30.0 and tail_range <= 0.5
+            and hw_dist >= 80.0)
+    else:
+        add("wall_open_crosses",
+            {"min_y_at_most": round(block_line - 40.0, 4), "min_distance": 250.0},
+            {"min_y": min(hw_y) if hw_y else None,
+             "end_y": hw[-1]["actor"]["y"] if hw else None,
+             "distance": round(hw_dist, 4)},
+            bool(hw) and min(hw_y) <= block_line - 40.0 and hw_dist >= 250.0)
+
+    rc = rows("rotate_cam")
+    rc_dist, _rc_vec = move(rc)
+    add("camera_orbit_applied", {"start": 0.0, "orbit": 180.0},
+        {"start": ticks[0]["camera"]["params"][2],
+         "orbit": rc[-1]["camera"]["params"][2] if rc else None,
+         "actor_move": round(rc_dist, 4)},
+        ticks[0]["camera"]["params"][2] == 0.0
+        and bool(rc) and abs(rc[-1]["camera"]["params"][2] - 180.0) <= 0.5
+        and rc_dist <= 0.5)
+
+    aw = rows("hold_away")
+    aw_dist, aw_vec = move(aw)
+    wall_end_y = hw[-1]["actor"]["y"] if hw else None
+    add("turn_away_moves", {"min_distance": 60.0, "min_dy": 50.0},
+        {"distance": round(aw_dist, 4), "dy": round(aw_vec[1], 4),
+         "wall_end_y": wall_end_y,
+         "end_y": aw[-1]["actor"]["y"] if aw else None},
+        bool(aw) and aw_dist >= 60.0 and aw_vec[1] >= 50.0
+        and wall_end_y is not None and aw[-1]["actor"]["y"] >= wall_end_y + 50.0)
+
+    sa_dist, _sa_vec = move(rows("settle_away"))
+    sa_tol = max(0.5, 0.03 * aw_dist)
+    add("release_away_stops", {"max_distance": round(sa_tol, 4)},
+        {"distance": round(sa_dist, 4)}, sa_dist <= sa_tol)
+
+    goto_phase = None
+    for phase in sequence["phases"]:
+        if phase["id"] == "goto":
+            goto_phase = phase
+            break
+    if goto_phase is not None:
+        gt = rows("goto")
+        dest = goto_phase["goto"]
+        start = gt[0]["actor"] if gt else None
+        end = gt[-1]["actor"] if gt else None
+        start_d = (math.hypot(start["x"] - dest[0], start["y"] - dest[1])
+                   if start else 0.0)
+        end_d = (math.hypot(end["x"] - dest[0], end["y"] - dest[1])
+                 if end else None)
+        steps = []
+        for idx in range(1, len(gt)):
+            a = gt[idx - 1]["actor"]
+            b = gt[idx]["actor"]
+            steps.append(math.hypot(b["x"] - a["x"], b["y"] - a["y"]))
+        max_step = max(steps) if steps else 0.0
+        first_step = steps[0] if steps else 0.0
+        add("goto_arrives_without_snap",
+            {"dest": [int(dest[0]), int(dest[1])], "max_end_distance": 12.0,
+             "max_step": 15.0, "max_first_step": 20.0},
+            {"start_distance": round(start_d, 4),
+             "end_distance": round(end_d, 4) if end_d is not None else None,
+             "max_step": round(max_step, 4),
+             "first_step": round(first_step, 4)},
+            start is not None and end is not None and start_d >= 100.0
+            and end_d is not None and end_d <= 12.0
+            and max_step <= 15.0 and first_step <= 20.0)
+
+    offline_bad = [rec["index"] for rec in ticks if rec["offline"]["connected"] != 0]
+    add("offline_not_connected", {"connected": 0}, {"bad_ticks": offline_bad},
+        not offline_bad)
+
+    times = [rec["engine_time"] for rec in ticks]
+    monotonic = all(times[i + 1] >= times[i] for i in range(len(times) - 1))
+    add("engine_time_monotonic", {"seconds": ">= 2.0"},
+        {"elapsed": round(times[-1] - times[0], 4)},
+        monotonic and (times[-1] - times[0]) >= 2.0)
+
+    required = [n for n in NATIVE_MAP_SCENE_ASSERTIONS
+                if n not in ("wall_blocks_advance", "wall_open_crosses")]
+    required.append("wall_blocks_advance" if block else "wall_open_crosses")
+    scene_failed = [a["name"] for a in doc.get("assertions", []) if not a.get("pass")]
+    present = {a.get("name") for a in doc.get("assertions", [])}
+    missing = [n for n in required if n not in present]
+    add("scene_assertions", {"required": len(required)},
+        {"failed": scene_failed, "missing": missing},
+        not scene_failed and not missing)
+    return checks
+
+
 def run_native(name, accept=False, candidate=False):
     """Run one native witness scenario: client run, trace validation, checks."""
     from PIL import Image
@@ -2171,6 +2416,21 @@ def run_native(name, accept=False, candidate=False):
         res["problems"].extend(trace_problems)
         res["scene_assertions"] = trace.get("assertions", [])
         res["checkpoints"] = trace.get("checkpoints", {})
+        res["input_plan"] = [
+            [str(ph["id"]), int(ph["ticks"]), [str(k) for k in ph.get("keys", [])],
+             float(ph.get("camera_rotation", 0.0)),
+             [int(ph["goto"][0]), int(ph["goto"][1])] if ph.get("goto") else None]
+            for ph in sequence.get("phases", [])]
+        doc_map = trace.get("map")
+        if isinstance(doc_map, dict):
+            wall_rows = [rec["actor"]["y"] for rec in (trace.get("ticks") or [])
+                         if rec.get("phase") == "hold_wall"]
+            res["map_summary"] = {
+                "block": bool(doc_map.get("block")),
+                "block_line_y": float(doc_map["wall"]["block_line_y"]),
+                "hold_wall_min_y": min(wall_rows) if wall_rows else None,
+                "hold_wall_end_y": wall_rows[-1] if wall_rows else None,
+            }
         checks = native_trace_checks(trace, name, sequence)
         res["checks"] = checks
         for check in checks:
@@ -2224,6 +2484,11 @@ def run_native(name, accept=False, candidate=False):
             image_checks.append({"name": "frame_hold_a_differs_from_hold_b",
                                  "expected": {"min_differing_px": 20},
                                  "actual": {"differing_px": d}, "pass": d >= 20})
+        if "idle" in pngs and "plateau" in pngs:
+            d = native_frame_diff(pngs["idle"], pngs["plateau"])
+            image_checks.append({"name": "frame_idle_differs_from_plateau",
+                                 "expected": {"min_differing_px": 20},
+                                 "actual": {"differing_px": d}, "pass": d >= 20})
         res["image_checks"] = image_checks
         for check in image_checks:
             if not check["pass"]:
@@ -2265,7 +2530,7 @@ def run_native(name, accept=False, candidate=False):
     if callback_failures:
         refusal.append("%d script callback failure line(s)" % len(callback_failures))
 
-    golden_id = "hold_a"
+    golden_id = sequence.get("golden_capture", "hold_a")
     golden_png = pngs.get(golden_id)
     golden_file = GOLDEN_DIR / (name + ".png")
     res["golden_capture"] = golden_id
@@ -2712,6 +2977,34 @@ def main():
             results.append(run_native(name, accept=(mode == "accept"), candidate=candidate))
         else:
             results.append(run_scenario(name, accept=(mode == "accept")))
+    by_name = {r["scenario"]: r for r in results}
+    if "c3_native_map" in by_name and "c3_native_map_open" in by_name:
+        wall = by_name["c3_native_map"]
+        opn = by_name["c3_native_map_open"]
+        ws = wall.get("map_summary") or {}
+        osu = opn.get("map_summary") or {}
+        same_input = (wall.get("input_plan") is not None
+                      and wall.get("input_plan") == opn.get("input_plan"))
+        line = ws.get("block_line_y", 17400.0)
+        pair_ok = (ws.get("block") is True and osu.get("block") is False
+                   and same_input
+                   and ws.get("hold_wall_min_y") is not None
+                   and osu.get("hold_wall_min_y") is not None
+                   and ws["hold_wall_min_y"] >= line - 0.5
+                   and osu["hold_wall_min_y"] <= line - 40.0)
+        pair_check = {"name": "wall_pair_same_input_blocks_vs_open",
+                      "expected": {"blocked_min_y_at_least": round(line - 0.5, 4),
+                                   "open_min_y_at_most": round(line - 40.0, 4),
+                                   "same_input": True},
+                      "actual": {"blocked_min_y": ws.get("hold_wall_min_y"),
+                                 "open_min_y": osu.get("hold_wall_min_y"),
+                                 "same_input": same_input},
+                      "pass": bool(pair_ok)}
+        opn.setdefault("checks", []).append(pair_check)
+        if not pair_ok:
+            opn.setdefault("problems", []).append(
+                "check wall_pair_same_input_blocks_vs_open failed")
+            opn["ok"] = False
     summary = {"mode": mode, "tolerance": TOLERANCE, "min_similarity": MIN_SIMILARITY,
                "sample_tolerance": SAMPLE_TOLERANCE, "candidate": candidate,
                "ok": all(r["ok"] for r in results), "results": results}

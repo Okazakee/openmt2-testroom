@@ -1,0 +1,2 @@
+AreaDataFile	Testroom
+ObjectCount	0

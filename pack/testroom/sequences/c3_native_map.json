@@ -1,0 +1,37 @@
+{
+ "schema": "e07-native-replay-1",
+ "sequence": "c3_native_map",
+ "doc": "P3-1/R10 step 2 synthetic one-tile outdoor map (wall on): background.Initialize + LoadMap before spawn, native PC on the tile. Plateau height witness, free-floor hold/release, ATTRIBUTE_BLOCK wall stop, turn-away, MoveToDestPosition arrival. Engine-driven, no Python actor writes.",
+ "map": {
+  "name": "pack/testroom/map",
+  "block": true,
+  "tile": [0, 0],
+  "plateau": {"x0": 2000, "x1": 6000, "y0": 18000, "y1": 22000, "z": 100.0},
+  "wall": {"y0": 16800, "y1": 17400, "block_line_y": 17400.0},
+  "probes": {"plateau": [4000, 19000], "floor": [4000, 17500]}
+ },
+ "actor": {"vid": 1, "spawn": [4000, 18250, 0]},
+ "camera": {"distance": 700.0, "pitch": 24.0, "height": 95.0},
+ "golden_capture": "blocked",
+ "phases": [
+  {"id": "idle_start", "ticks": 10, "keys": [], "camera_rotation": 0.0},
+  {"id": "hold_plateau", "ticks": 24, "keys": ["up"], "camera_rotation": 0.0},
+  {"id": "settle_plateau", "ticks": 10, "keys": [], "camera_rotation": 0.0},
+  {"id": "hold_to_floor", "ticks": 40, "keys": ["up"], "camera_rotation": 0.0},
+  {"id": "settle_floor", "ticks": 10, "keys": [], "camera_rotation": 0.0},
+  {"id": "hold_floor", "ticks": 20, "keys": ["up"], "camera_rotation": 0.0},
+  {"id": "settle_floor_2", "ticks": 10, "keys": [], "camera_rotation": 0.0},
+  {"id": "hold_wall", "ticks": 50, "keys": ["up"], "camera_rotation": 0.0},
+  {"id": "rotate_cam", "ticks": 6, "keys": [], "camera_rotation": 180.0},
+  {"id": "hold_away", "ticks": 20, "keys": ["up"], "camera_rotation": 180.0},
+  {"id": "settle_away", "ticks": 10, "keys": [], "camera_rotation": 180.0},
+  {"id": "goto", "ticks": 60, "keys": [], "camera_rotation": 180.0, "goto": [4230, 17700]}
+ ],
+ "captures": [
+  {"tick": 5, "id": "idle", "name": "map_idle.tga"},
+  {"tick": 30, "id": "plateau", "name": "map_plateau.tga"},
+  {"tick": 168, "id": "blocked", "name": "map_blocked.tga"},
+  {"tick": 199, "id": "away", "name": "map_away.tga"},
+  {"tick": 265, "id": "arrived", "name": "map_arrived.tga"}
+ ]
+}

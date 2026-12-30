@@ -401,6 +401,13 @@ python3 tools/make_actor_gr2.py            # writes e07_actor{, _idle, _move}.gr
 python3 tools/make_actor_gr2.py --check    # byte-for-byte comparison
 ```
 
+The synthetic outdoor map fixtures (`pack/testroom/map`, `map_open`,
+`pack/testroom/textureset/`) are generated and checked by
+`tools/make_map_tile.py` (`--check`). The native map witnesses are not in
+the default 13-scenario selection; run them explicitly with
+`--scenarios "c3_native_map c3_native_map_open"` (and `c3_native_move`
+for the step-1 witness).
+
 The four automated scenarios run in the normal CI selection (13 scenarios per
 backend; driver inside the pinned headless image with a private Xvfb). The
 wrapper defaults are still the E06 ones (`SCENARIOS` of
