@@ -30,7 +30,7 @@ launcher/replay paths are unchanged rollback):
 |---|---|---|
 | testroom (this repo) | `p3/r10-native-render-ownership` | `036cc73f3908380996e6d80cc7d175e8377a5afa` (docs pin follows) |
 | client | `p3/testroom-native-input-range` | `1db591373798d3db1eb8b3d276abac8b5fd79923` |
-| neoeter | `integration/native-clients-20261229` | `87331ad7b1bd690239c63c690394ca3e48f174c1` |
+| neoeter | `integration/native-clients-20261229` | `55f8a002931e0380247f145849070cfc237893bc` (includes `87331ad7b1bd690239c63c690394ca3e48f174c1`; the fork advanced externally at 21:28 UTC before the S3d builds, no S3d edit) |
 | neoeter-python | `integration/native-clients-20261229` | `df059d7152174a46f425c6b6bd82f1d01471fe7c` |
 | neoeter-dotnet | `integration/native-clients-20261229` | `a552e94f9770b72cc88782763a035ebd006094bc` |
 
