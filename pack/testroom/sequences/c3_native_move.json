@@ -1,0 +1,20 @@
+{
+ "schema": "e07-native-replay-1",
+ "sequence": "c3_native_move",
+ "doc": "P3-1/R10 step 1 native 3C witness (no map, no server): one native PC spawned through the race/motion bootstrap, arrow DIK input through player.SetSingleDIKKeyState and app.UpdateGame once per rendered tick, native camera follow plus a 90 degree orbit via app.SetCamera. Phase ticks are engine frames; no Python actor transform writes.",
+ "actor": {"vid": 1, "spawn": [20000, 20000, 0]},
+ "camera": {"distance": 700.0, "pitch": 24.0, "height": 95.0},
+ "phases": [
+  {"id": "idle_start", "ticks": 14, "keys": [], "camera_rotation": 0.0},
+  {"id": "hold_a", "ticks": 20, "keys": ["up"], "camera_rotation": 0.0},
+  {"id": "settle_a", "ticks": 16, "keys": [], "camera_rotation": 0.0},
+  {"id": "rotate_cam", "ticks": 8, "keys": [], "camera_rotation": 90.0},
+  {"id": "hold_b", "ticks": 20, "keys": ["up"], "camera_rotation": 90.0},
+  {"id": "settle_b", "ticks": 16, "keys": [], "camera_rotation": 90.0}
+ ],
+ "captures": [
+  {"tick": 13, "id": "idle", "name": "native_idle.tga"},
+  {"tick": 33, "id": "hold_a", "name": "native_hold_a.tga"},
+  {"tick": 77, "id": "hold_b", "name": "native_hold_b.tga"}
+ ]
+}

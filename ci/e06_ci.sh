@@ -21,6 +21,7 @@ ARTIFACT_DIR=
 OFFLINE=1
 DO_SELFTEST=1
 DO_RUN=1
+CANDIDATE=0
 # Per-scenario wall-clock cap. The slowest scenario is c3_move on the software
 # renderers: ~7 s GL, ~26 s GLES, ~35-40 s Vulkan (lavapipe) on the 4-core VM,
 # so the former 40 s default sat on the boundary and a loaded host could kill
@@ -47,6 +48,7 @@ while [ $# -gt 0 ]; do
     --selftest-only) DO_RUN=0; shift ;;
     --run-only) DO_SELFTEST=0; shift ;;
     --no-unshare) OFFLINE=0; shift ;;
+    --candidate) CANDIDATE=1; shift ;;
     --timeout) TIMEOUT=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1 (try --help)" ;;
@@ -107,7 +109,7 @@ if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -z "${XDG_RUNTIME_DIR:-}" ]; then
   die "WAYLAND_DISPLAY is set but XDG_RUNTIME_DIR is empty (export XDG_RUNTIME_DIR=/run/user/\$(id -u))"
 fi
 
-if [ "$DO_RUN" = 1 ]; then
+if [ "$DO_RUN" = 1 ] && [ "$CANDIDATE" = 0 ]; then
   for s in "${SCENARIOS[@]}"; do
     [ -f "$GOLDEN_DIR/$s.png" ] || die "no golden for '$s' in $GOLDEN_DIR (run accept only after assertions pass)"
   done
@@ -155,7 +157,9 @@ if [ "$DO_SELFTEST" = 1 ]; then
 fi
 if [ "$DO_RUN" = 1 ]; then
   echo "== run (${SCENARIOS[*]})"
-  run_driver run "${SCENARIOS[@]}"
+  run_args=("${SCENARIOS[@]}")
+  if [ "$CANDIDATE" = 1 ]; then run_args=(--candidate "${SCENARIOS[@]}"); fi
+  run_driver run "${run_args[@]}"
   rc_run=$?
   echo "== run rc=$rc_run"
 fi

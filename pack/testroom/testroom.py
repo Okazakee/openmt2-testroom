@@ -1660,11 +1660,562 @@ def e07_run(mode):
              window.cam_rotation))
 
 
+# ===========================================================================
+# P3-1/R10 step 1: native 3C witness (OPENMT2_E07_MODE=native).
+#
+# The same synthetic actor GR2 files, but the actor is a real client race
+# instance (chrmgr/chr/player) on the client's own movement path:
+#   boot    chrmgr.CreateRace(0) -> SelectRace(0) -> LoadLocalRaceData(msm)
+#           -> RegisterMotionMode(chr.MOTION_MODE_GENERAL) -> RegisterMotionData
+#           for WAIT/WALK/RUN -> chr.CreateInstance(vid, {}) -> SelectInstance
+#           -> SetPixelPosition(spawn) -> SetDirection(DIR_NORTH)
+#           -> player.SetMainCharacterIndex(vid)
+#   tick    arrow DIKs through player.SetSingleDIKKeyState, app.UpdateGame()
+#           once per rendered frame (background, character manager, player,
+#           camera center = main actor position)
+#   render  chr.Deform() -> chr.Render() inside the 3D pass; no grpThing
+#   camera  app.SetCamera for the orbit yaw; the target is the engine's own
+#           follow (CPythonApplication::UpdateGame -> SetCenterPosition)
+# The script never writes the actor position, yaw or clip.
+# ===========================================================================
+import chrmgr
+import net
+import player
+
+charmod = __import__("chr")
+
+NATIVE_SCREEN_W = 1024
+NATIVE_SCREEN_H = 768
+NATIVE_SEQUENCE_SCHEMA = "e07-native-replay-1"
+NATIVE_TRACE_SCHEMA = "e07-native-trace-1"
+NATIVE_VID = 1
+NATIVE_SPAWN = (20000, 20000, 0)
+NATIVE_MSM = "pack/testroom/actor.msm"
+NATIVE_ENV = (("wait", "pack/testroom/actor_wait.msa"),
+              ("walk", "pack/testroom/actor_move.msa"),
+              ("run", "pack/testroom/actor_move.msa"))
+NATIVE_KEY_NAMES = ("up", "down", "left", "right")
+
+
+def native_r6(value):
+    return round(float(value), 6)
+
+
+def native_wrap_angle(angle):
+    while angle <= -180.0:
+        angle += 360.0
+    while angle > 180.0:
+        angle -= 360.0
+    return angle
+
+
+def native_key_dik(name):
+    if name == "up":
+        return app.DIK_UP
+    if name == "down":
+        return app.DIK_DOWN
+    if name == "left":
+        return app.DIK_LEFT
+    if name == "right":
+        return app.DIK_RIGHT
+    raise RuntimeError("native: unknown key %r" % (name,))
+
+
+def native_read_sequence(name):
+    if not name:
+        raise RuntimeError("native: OPENMT2_E07_SEQUENCE is empty")
+    if not E07_RUN_DIR:
+        raise RuntimeError("native: OPENMT2_TESTROOM_RUN_DIR is empty")
+    if "/" in name or ".." in name or not name.endswith(".json"):
+        raise RuntimeError("native: bad sequence name %r" % (name,))
+    path = os.path.join(E07_RUN_DIR, "pack", "testroom", "sequences", name)
+    if not os.path.isfile(path):
+        raise RuntimeError("native: sequence not found: %s" % path)
+    handle = open(path, "rb")
+    try:
+        data = handle.read()
+    finally:
+        handle.close()
+    digest = ""
+    if hashlib is not None:
+        digest = hashlib.sha256(data).hexdigest()
+    parsed = json.loads(data)
+    if not isinstance(parsed, dict) or parsed.get("schema") != NATIVE_SEQUENCE_SCHEMA:
+        raise RuntimeError("native: sequence schema %r is not %r"
+                           % (parsed.get("schema") if isinstance(parsed, dict) else None,
+                              NATIVE_SEQUENCE_SCHEMA))
+    seq_id = parsed.get("sequence")
+    if not isinstance(seq_id, basestring) or seq_id != name[:-len(".json")]:
+        raise RuntimeError("native: sequence id %r does not match the file" % (seq_id,))
+    phases = parsed.get("phases")
+    if not isinstance(phases, list) or not phases:
+        raise RuntimeError("native: sequence has no phases")
+    seen = {}
+    total = 0
+    for index in range(len(phases)):
+        entry = phases[index]
+        if not isinstance(entry, dict):
+            raise RuntimeError("native: phase %d is not an object" % index)
+        phase_id = entry.get("id")
+        if not isinstance(phase_id, basestring) or not phase_id or phase_id in seen:
+            raise RuntimeError("native: phase %d has a bad or duplicate id" % index)
+        seen[phase_id] = True
+        ticks = entry.get("ticks")
+        if isinstance(ticks, bool) or not isinstance(ticks, int) or ticks < 1 or ticks > 400:
+            raise RuntimeError("native: phase %s ticks %r out of range" % (phase_id, ticks))
+        keys = entry.get("keys", [])
+        if not isinstance(keys, list):
+            raise RuntimeError("native: phase %s keys is not a list" % phase_id)
+        for key in keys:
+            if not isinstance(key, basestring) or str(key) not in NATIVE_KEY_NAMES:
+                raise RuntimeError("native: phase %s unknown key %r" % (phase_id, key))
+        if len(set(str(k) for k in keys)) != len(keys):
+            raise RuntimeError("native: phase %s repeats a key" % phase_id)
+        rotation = entry.get("camera_rotation", 0.0)
+        if isinstance(rotation, bool) or not isinstance(rotation, (int, float)):
+            raise RuntimeError("native: phase %s camera_rotation %r is not numeric"
+                               % (phase_id, rotation))
+        total += ticks
+    captures = parsed.get("captures", [])
+    if not isinstance(captures, list):
+        raise RuntimeError("native: captures is not a list")
+    last_tick = -1
+    shot_names = {}
+    for entry in captures:
+        if not isinstance(entry, dict):
+            raise RuntimeError("native: malformed capture entry %r" % (entry,))
+        tick = entry.get("tick")
+        shot = entry.get("name")
+        cap_id = entry.get("id")
+        if isinstance(tick, bool) or not isinstance(tick, int) or tick < 0 or tick >= total:
+            raise RuntimeError("native: capture tick %r out of range" % (tick,))
+        if tick < last_tick:
+            raise RuntimeError("native: capture ticks are not in order (tick %d)" % tick)
+        last_tick = tick
+        if (not isinstance(shot, basestring) or "/" in shot or ".." in shot
+                or not shot.endswith(".tga")):
+            raise RuntimeError("native: capture name %r must be a relative .tga basename"
+                               % (shot,))
+        if shot in shot_names:
+            raise RuntimeError("native: capture name %r is used twice" % (shot,))
+        if not isinstance(cap_id, basestring) or not cap_id:
+            raise RuntimeError("native: capture %r has no id" % (shot,))
+        shot_names[shot] = True
+        entry["name"] = str(shot)
+        entry["id"] = str(cap_id)
+    meta = {"id": "pack/testroom/sequences/" + name, "sha256": digest,
+            "bytes": len(data)}
+    print("NATIVE sequence name=%s schema=%s path=%s bytes=%d sha256=%s ticks=%d phases=%d captures=%d"
+          % (name, parsed.get("schema"), path, len(data), digest, total,
+             len(phases), len(captures)))
+    return parsed, meta
+
+
+class NativeScene(object):
+    def __init__(self, sequence, meta, distance, pitch, look_height):
+        self.hWnd = wndMgr.Register(self, "GAME")
+        wndMgr.SetName(self.hWnd, "R10Native3C")
+        wndMgr.SetWindowPosition(self.hWnd, 0, 0)
+        wndMgr.SetWindowSize(self.hWnd, NATIVE_SCREEN_W, NATIVE_SCREEN_H)
+        wndMgr.Show(self.hWnd)
+        self.sequence = sequence
+        self.sequence_meta = dict(meta)
+        self.scenario = sequence.get("sequence")
+        self.vid = NATIVE_VID
+        self.cam_distance = distance
+        self.cam_pitch = pitch
+        self.cam_look_height = look_height
+        self.plan = []
+        for phase_index in range(len(sequence["phases"])):
+            phase = sequence["phases"][phase_index]
+            for _ in range(phase["ticks"]):
+                self.plan.append((str(phase["id"]), phase_index,
+                                  [str(k) for k in phase.get("keys", [])],
+                                  float(phase.get("camera_rotation", 0.0))))
+        self.captures_by_tick = {}
+        for entry in sequence.get("captures", []):
+            self.captures_by_tick.setdefault(entry["tick"], []).append(entry)
+        self.capture_log = []
+        self.trace_ticks = []
+        self.held_keys = []
+        self.applied_rotation = None
+        self.tick = 0
+        self.renders = 0
+        self.updates = 0
+        self.captures = 0
+        self.exit_requested = False
+        self.exit_reason = "phases"
+        self.finalized = False
+        self.framebuffer = (NATIVE_SCREEN_W, NATIVE_SCREEN_H)
+
+    def render_scene(self):
+        grp.SetInterfaceRenderState()
+        grp.SetDiffuseColor(BG_COLOR[0], BG_COLOR[1], BG_COLOR[2], 1.0)
+        grp.RenderBar(-1, -1, NATIVE_SCREEN_W + 2, NATIVE_SCREEN_H + 2)
+        grp.ClearDepthBuffer()
+        grp.PushState()
+        grp.SetGameRenderState()
+        grp.SetPerspective(45.0, float(NATIVE_SCREEN_W) / float(NATIVE_SCREEN_H),
+                           100.0, 6000.0)
+        grp.PushState()
+        grp.PopState()
+        grp.SetOmniLight()
+        charmod.Deform()
+        charmod.Render()
+        grp.PopState()
+        grp.SetInterfaceRenderState()
+
+    def OnRender(self):
+        self.renders += 1
+        if self.exit_requested:
+            self.finish()
+            app.Exit()
+            return
+        tick = self.tick
+        if tick >= len(self.plan):
+            self.exit_requested = True
+            self.exit_reason = "phases"
+            self.finish()
+            app.Exit()
+            return
+        phase_id, _phase_index, keys, camera_rotation = self.plan[tick]
+        if keys != self.held_keys:
+            for key in self.held_keys:
+                if key not in keys:
+                    player.SetSingleDIKKeyState(native_key_dik(key), 0)
+            for key in keys:
+                if key not in self.held_keys:
+                    player.SetSingleDIKKeyState(native_key_dik(key), 1)
+            self.held_keys = list(keys)
+        if self.applied_rotation != camera_rotation:
+            app.SetCamera(self.cam_distance, self.cam_pitch, camera_rotation,
+                          self.cam_look_height)
+            self.applied_rotation = camera_rotation
+        app.UpdateGame()
+        self.updates += 1
+        pos = charmod.GetPixelPosition(self.vid)
+        yaw = charmod.GetRotation()
+        has = int(charmod.HasInstance(self.vid))
+        cam = app.GetCamera()
+        eye = grp.GetCameraPosition()
+        target = grp.GetTargetPosition()
+        etime = float(app.GetTime())
+        try:
+            connected = int(net.IsConnect())
+        except Exception:
+            connected = -1
+        rec = {
+            "index": tick,
+            "phase": phase_id,
+            "key_state": list(keys),
+            "engine_time": native_r6(etime),
+            "actor": {"vid": self.vid, "has": has,
+                      "x": native_r6(pos[0]), "y": native_r6(pos[1]),
+                      "z": native_r6(pos[2]), "yaw": native_r6(yaw)},
+            "camera": {"params": [native_r6(cam[0]), native_r6(cam[1]),
+                                  native_r6(cam[2]), native_r6(cam[3])],
+                       "eye": [native_r6(eye[0]), native_r6(eye[1]),
+                               native_r6(eye[2])],
+                       "target": [native_r6(target[0]), native_r6(target[1]),
+                                  native_r6(target[2])]},
+            "offline": {"connected": connected},
+            "captures": [],
+        }
+        self.trace_ticks.append(rec)
+        self.render_scene()
+        for entry in self.captures_by_tick.get(tick, ()):
+            app.Screenshot(str(entry["name"]))
+            self.captures += 1
+            rec["captures"].append({"id": str(entry["id"]), "name": str(entry["name"])})
+            self.capture_log.append({"tick": tick, "id": str(entry["id"]),
+                                     "name": str(entry["name"])})
+        self.tick += 1
+
+    def finish(self):
+        if self.finalized:
+            return
+        self.finalized = True
+        failed = native_finalize(self)
+        if failed:
+            raise RuntimeError("NATIVE: scenario assertions failed: %s" % ", ".join(failed))
+
+
+def native_finalize(window):
+    ticks = window.trace_ticks
+    assertions = []
+
+    def add(name, expected, actual, tolerance, passed):
+        assertions.append({"name": name, "expected": expected, "actual": actual,
+                           "tolerance": tolerance, "pass": bool(passed)})
+
+    by_phase = {}
+    for rec in ticks:
+        by_phase.setdefault(rec["phase"], []).append(rec)
+
+    def phase_disp(phase_id):
+        rows = by_phase.get(phase_id, [])
+        if len(rows) < 2:
+            return None
+        a = rows[0]["actor"]
+        b = rows[-1]["actor"]
+        return (b["x"] - a["x"], b["y"] - a["y"])
+
+    def phase_duration(phase_id):
+        rows = by_phase.get(phase_id, [])
+        if len(rows) < 2:
+            return 0.0
+        return rows[-1]["engine_time"] - rows[0]["engine_time"]
+
+    look_height = window.cam_look_height
+    min_move = 5.0
+    min_speed = 20.0
+    add("framebuffer_dims", [NATIVE_SCREEN_W, NATIVE_SCREEN_H],
+        list(window.framebuffer), 0,
+        list(window.framebuffer) == [NATIVE_SCREEN_W, NATIVE_SCREEN_H])
+
+    bad_vid = [rec["index"] for rec in ticks
+               if rec["actor"]["has"] != 1 or rec["actor"]["vid"] != NATIVE_VID]
+    add("actor_vid_present", {"vid": NATIVE_VID, "has": 1},
+        {"missing_ticks": bad_vid}, 0, bool(ticks) and not bad_vid)
+
+    spawn = ticks[0]["actor"] if ticks else None
+    spawn_ok = (spawn is not None
+                and abs(spawn["x"] - NATIVE_SPAWN[0]) <= 0.01
+                and abs(spawn["y"] - NATIVE_SPAWN[1]) <= 0.01
+                and abs(spawn["z"] - NATIVE_SPAWN[2]) <= 0.01)
+    add("spawn_position", list(NATIVE_SPAWN),
+        [spawn["x"], spawn["y"], spawn["z"]] if spawn else None, 0.01, spawn_ok)
+
+    idle = by_phase.get("idle_start", [])
+    idle_ok = bool(idle)
+    idle_range = [0.0, 0.0, 0.0]
+    if idle:
+        for axis, key in ((0, "x"), (1, "y"), (2, "z")):
+            values = [row["actor"][key] for row in idle]
+            idle_range[axis] = max(values) - min(values)
+        idle_ok = max(idle_range) <= 0.01
+    add("idle_stationary", {"range": 0.01}, {"range": idle_range}, 0.01, idle_ok)
+
+    hold_a = phase_disp("hold_a")
+    hold_a_dur = phase_duration("hold_a")
+    if hold_a is not None:
+        a_dist = math.hypot(hold_a[0], hold_a[1])
+        a_speed = a_dist / hold_a_dur if hold_a_dur > 0.0 else 0.0
+    else:
+        a_dist = 0.0
+        a_speed = 0.0
+    add("hold_a_advances", {"min_distance": min_move, "min_speed": min_speed},
+        {"distance": native_r6(a_dist), "engine_seconds": native_r6(hold_a_dur),
+         "speed": native_r6(a_speed)}, 0.0,
+        a_dist >= min_move and a_speed >= min_speed)
+
+    settle_a = phase_disp("settle_a")
+    settle_a_dist = math.hypot(settle_a[0], settle_a[1]) if settle_a else 0.0
+    stop_tol_a = max(0.5, 0.02 * a_dist)
+    add("release_a_stops", {"max_settle_distance": native_r6(stop_tol_a)},
+        {"distance": native_r6(settle_a_dist)}, 0.01,
+        settle_a is not None and settle_a_dist <= stop_tol_a)
+
+    rotate = by_phase.get("rotate_cam", [])
+    rot_ok = bool(rotate) and abs(rotate[-1]["camera"]["params"][2] - 90.0) <= 0.5
+    init_rot = ticks[0]["camera"]["params"][2] if ticks else None
+    add("camera_orbit_applied", {"start": 0.0, "orbit": 90.0},
+        {"start": init_rot,
+         "orbit": rotate[-1]["camera"]["params"][2] if rotate else None},
+        0.5, rot_ok and init_rot is not None and abs(init_rot) <= 0.5)
+
+    hold_b = phase_disp("hold_b")
+    hold_b_dur = phase_duration("hold_b")
+    if hold_b is not None:
+        b_dist = math.hypot(hold_b[0], hold_b[1])
+        b_speed = b_dist / hold_b_dur if hold_b_dur > 0.0 else 0.0
+    else:
+        b_dist = 0.0
+        b_speed = 0.0
+
+    yaw_a = by_phase.get("hold_a", [{}])[-1].get("actor", {}).get("yaw")
+    yaw_b = by_phase.get("hold_b", [{}])[-1].get("actor", {}).get("yaw")
+    yaw_delta = None
+    if yaw_a is not None and yaw_b is not None:
+        yaw_delta = native_wrap_angle(yaw_b - yaw_a)
+    add("yaw_responds_90", {"abs_delta_deg": [60.0, 120.0]},
+        {"yaw_a": yaw_a, "yaw_b": yaw_b, "delta": native_r6(yaw_delta) if yaw_delta is not None else None},
+        30.0, yaw_delta is not None and 60.0 <= abs(yaw_delta) <= 120.0)
+
+    dir_dot = None
+    if hold_a is not None and hold_b is not None and a_dist > 0.0 and b_dist > 0.0:
+        dir_dot = (hold_a[0] * hold_b[0] + hold_a[1] * hold_b[1]) / (a_dist * b_dist)
+    add("hold_b_turns", {"min_distance": min_move, "min_speed": min_speed,
+                         "max_direction_dot": 0.5},
+        {"distance": native_r6(b_dist), "engine_seconds": native_r6(hold_b_dur),
+         "speed": native_r6(b_speed), "direction_dot": native_r6(dir_dot) if dir_dot is not None else None},
+        0.0, b_dist >= min_move and b_speed >= min_speed
+        and dir_dot is not None and dir_dot <= 0.5)
+
+    settle_b = phase_disp("settle_b")
+    settle_b_dist = math.hypot(settle_b[0], settle_b[1]) if settle_b else 0.0
+    stop_tol_b = max(0.5, 0.02 * b_dist)
+    add("release_b_stops", {"max_settle_distance": native_r6(stop_tol_b)},
+        {"distance": native_r6(settle_b_dist)}, 0.01,
+        settle_b is not None and settle_b_dist <= stop_tol_b)
+
+    transitions = [
+        {"phase": "idle_start", "distance": 0.0},
+        {"phase": "hold_a", "distance": native_r6(a_dist)},
+        {"phase": "settle_a", "distance": native_r6(settle_a_dist)},
+        {"phase": "hold_b", "distance": native_r6(b_dist)},
+        {"phase": "settle_b", "distance": native_r6(settle_b_dist)},
+    ]
+    add("idle_move_idle_transitions",
+        {"idle": 0.0, "move_min": min_move, "settle_max": 0.5},
+        transitions, 0.0,
+        a_dist >= min_move and b_dist >= min_move
+        and settle_a_dist <= stop_tol_a and settle_b_dist <= stop_tol_b)
+
+    follow_bad = []
+    for index in range(1, len(ticks)):
+        prev = ticks[index - 1]["actor"]
+        target = ticks[index]["camera"]["target"]
+        want_x = prev["x"]
+        want_y = -prev["y"]
+        if (abs(target[0] - want_x) > 2.0 or abs(target[1] - want_y) > 2.0
+                or abs(target[2] - look_height) > 2.0):
+            follow_bad.append({"tick": ticks[index]["index"],
+                               "target": target,
+                               "want": [native_r6(want_x), native_r6(want_y),
+                                        native_r6(look_height)]})
+    add("camera_target_follows_actor",
+        {"target": "previous engine tick actor pixel position negated on y, z = look height",
+         "tolerance": 2.0},
+        {"checked": max(0, len(ticks) - 1), "bad_ticks": follow_bad}, 2.0,
+        len(ticks) > 1 and not follow_bad)
+
+    offline_bad = [rec["index"] for rec in ticks
+                   if rec["offline"]["connected"] != 0]
+    add("offline_not_connected", {"connected": 0},
+        {"bad_ticks": offline_bad}, 0, bool(ticks) and not offline_bad)
+
+    add("tick_counts",
+        {"ticks": len(window.plan), "updates": len(window.plan),
+         "captures": len(window.sequence.get("captures", []))},
+        {"ticks": len(ticks), "updates": window.updates,
+         "captures": window.captures}, 0,
+        len(ticks) == len(window.plan) and window.updates == len(window.plan)
+        and window.captures == len(window.sequence.get("captures", [])))
+
+    checkpoints = {}
+    for phase_id in [str(p["id"]) for p in window.sequence["phases"]]:
+        rows = by_phase.get(phase_id, [])
+        if not rows:
+            continue
+        rec = rows[-1]
+        disp = phase_disp(phase_id)
+        checkpoints[phase_id] = {
+            "tick": rec["index"],
+            "actor": dict(rec["actor"]),
+            "camera": dict(rec["camera"]),
+            "engine_time": rec["engine_time"],
+            "displacement": [native_r6(disp[0]), native_r6(disp[1])] if disp else None,
+        }
+
+    failed = [a["name"] for a in assertions if not a["pass"]]
+    doc = {
+        "schema": NATIVE_TRACE_SCHEMA,
+        "scenario": window.scenario,
+        "sequence": {"id": window.sequence_meta.get("id", ""),
+                     "sha256": window.sequence_meta.get("sha256", ""),
+                     "bytes": window.sequence_meta.get("bytes", 0)},
+        "actor": {"vid": window.vid, "spawn": list(NATIVE_SPAWN),
+                  "race": 0, "path": "chrmgr.CreateRace/SelectRace/LoadLocalRaceData + chr.CreateInstance"},
+        "camera": {"distance": native_r6(window.cam_distance),
+                   "pitch": native_r6(window.cam_pitch),
+                   "height": native_r6(window.cam_look_height)},
+        "framebuffer": [int(window.framebuffer[0]), int(window.framebuffer[1])],
+        "counts": {"ticks": len(ticks), "plan": len(window.plan),
+                   "updates": window.updates, "renders": window.renders,
+                   "captures": window.captures},
+        "checkpoints": checkpoints,
+        "captures": window.capture_log,
+        "ticks": ticks,
+        "assertions": assertions,
+        "exit": {"reason": window.exit_reason, "failed": failed},
+    }
+    state_dir = os.path.join(E07_RUN_DIR, E07_STATE_DIR)
+    if not os.path.isdir(state_dir):
+        os.makedirs(state_dir)
+    path = os.path.join(state_dir, window.scenario + ".json")
+    handle = open(path, "wb")
+    try:
+        handle.write(json.dumps(doc, sort_keys=True, indent=1))
+        handle.write(chr(10))
+    finally:
+        handle.close()
+    print("NATIVE trace scenario=%s path=%s ticks=%d assertions=%d failed=%s reason=%s"
+          % (window.scenario, path, len(ticks), len(assertions),
+             ",".join(failed) or "-", window.exit_reason))
+    return failed
+
+
+def native_run():
+    seq_name = E07_SEQUENCE
+    sequence, meta = native_read_sequence(seq_name)
+    app.Create("OpenMT2 Testroom Native", NATIVE_SCREEN_W, NATIVE_SCREEN_H, 1)
+    wndMgr.SetScreenSize(NATIVE_SCREEN_W, NATIVE_SCREEN_H)
+    chrmgr.CreateRace(0)
+    chrmgr.SelectRace(0)
+    chrmgr.LoadLocalRaceData(NATIVE_MSM)
+    chrmgr.RegisterMotionMode(charmod.MOTION_MODE_GENERAL)
+    chrmgr.RegisterMotionData(charmod.MOTION_MODE_GENERAL, charmod.MOTION_WAIT,
+                              NATIVE_ENV[0][1], 100)
+    chrmgr.RegisterMotionData(charmod.MOTION_MODE_GENERAL, charmod.MOTION_WALK,
+                              NATIVE_ENV[1][1], 100)
+    chrmgr.RegisterMotionData(charmod.MOTION_MODE_GENERAL, charmod.MOTION_RUN,
+                              NATIVE_ENV[2][1], 100)
+    charmod.CreateInstance(NATIVE_VID, {})
+    if not charmod.HasInstance(NATIVE_VID):
+        raise RuntimeError("native: actor %d was not created" % NATIVE_VID)
+    charmod.SelectInstance(NATIVE_VID)
+    charmod.SetPixelPosition(NATIVE_SPAWN[0], NATIVE_SPAWN[1], NATIVE_SPAWN[2])
+    charmod.SetDirection(charmod.DIR_NORTH)
+    player.SetMainCharacterIndex(NATIVE_VID)
+    cam_cfg = sequence.get("camera", {})
+    distance = float(cam_cfg.get("distance", 700.0))
+    pitch = float(cam_cfg.get("pitch", 24.0))
+    look_height = float(cam_cfg.get("height", 95.0))
+    app.SetCamera(distance, pitch, 0.0, look_height)
+    scene = NativeScene(sequence, meta, distance, pitch, look_height)
+    screen = (wndMgr.GetScreenWidth(), wndMgr.GetScreenHeight())
+    win = (wndMgr.GetWindowWidth(scene.hWnd), wndMgr.GetWindowHeight(scene.hWnd))
+    scene.framebuffer = (screen[0], screen[1])
+    print("NATIVE init actor=%d spawn=%s model=%s motions=%s screen=%s window=%s"
+          % (NATIVE_VID, str(NATIVE_SPAWN), NATIVE_MSM,
+             ",".join(NATIVE_ENV[i][1] for i in range(len(NATIVE_ENV))),
+             str(screen), str(win)))
+    if screen != (NATIVE_SCREEN_W, NATIVE_SCREEN_H):
+        raise RuntimeError("native: wndMgr screen size %s is not %dx%d"
+                           % (str(screen), NATIVE_SCREEN_W, NATIVE_SCREEN_H))
+    if win != (NATIVE_SCREEN_W, NATIVE_SCREEN_H):
+        raise RuntimeError("native: window size %s is not %dx%d"
+                           % (str(win), NATIVE_SCREEN_W, NATIVE_SCREEN_H))
+    app.Loop()
+    # Native teardown: drop the actor while the character and text-tail
+    # systems are still alive (CPythonApplication::Destroy frees the text
+    # tails before the character instances, and an instance still holding a
+    # tail entry crashes in that order).
+    charmod.DeleteInstance(NATIVE_VID)
+    print("NATIVE done ticks=%d renders=%d updates=%d captures=%d reason=%s"
+          % (scene.tick, scene.renders, scene.updates, scene.captures,
+             scene.exit_reason))
+
+
 E07_MODE = os.environ.get("OPENMT2_E07_MODE", "")
 
 if E07_MODE:
     try:
-        e07_run(E07_MODE)
+        if E07_MODE == "native":
+            native_run()
+        else:
+            e07_run(E07_MODE)
     except Exception:
         # the client's Traceback() helper only prints string exceptions, so a
         # RuntimeError from the scene would otherwise be reported as an empty

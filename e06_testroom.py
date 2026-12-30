@@ -1797,6 +1797,509 @@ def run_c3(name, accept=False, candidate=False):
     return res
 
 
+# ===========================================================================
+# P3-1/R10 step 1: the native 3C witness (c3_native_move).
+#
+# One real client race instance on the engine's own path (chrmgr/chr/player +
+# CPythonApplication::UpdateGame).  The scene (pack/testroom/testroom.py,
+# OPENMT2_E07_MODE=native) reads its phase schedule from
+# pack/testroom/sequences/c3_native_move.json and writes a deterministic
+# trace of engine observables to $RUN_DIR/state/c3_native_move.json.  This
+# runner validates the trace, re-evaluates the movement/stop/turn/camera
+# checks from the trace alone, checks the captured frames and compares the
+# canonical frame against the golden.
+# ===========================================================================
+NATIVE_SCENARIOS = ["c3_native_move"]
+NATIVE_SEQUENCE_SCHEMA = "e07-native-replay-1"
+NATIVE_TRACE_SCHEMA = "e07-native-trace-1"
+NATIVE_SCENE_ASSERTIONS = [
+    "framebuffer_dims", "actor_vid_present", "spawn_position",
+    "idle_stationary", "hold_a_advances", "release_a_stops",
+    "camera_orbit_applied", "yaw_responds_90", "hold_b_turns",
+    "release_b_stops", "idle_move_idle_transitions",
+    "camera_target_follows_actor", "offline_not_connected", "tick_counts",
+]
+
+
+def native_plan(sequence):
+    plan = []
+    for phase in sequence["phases"]:
+        plan.extend([phase["id"]] * phase["ticks"])
+    return plan
+
+
+def native_phase_rows(ticks, sequence, phase_id):
+    index = 0
+    for phase in sequence["phases"]:
+        rows = ticks[index:index + phase["ticks"]]
+        if phase["id"] == phase_id:
+            return rows
+        index += phase["ticks"]
+    return []
+
+
+def native_wrap(angle):
+    while angle <= -180.0:
+        angle += 360.0
+    while angle > 180.0:
+        angle -= 360.0
+    return angle
+
+
+def native_frame_stats(png):
+    from PIL import Image
+    im = Image.open(png).convert("RGB")
+    w, h = im.size
+    colors = im.getcolors(maxcolors=1 << 24) or []
+    colors.sort(key=lambda entry: entry[0], reverse=True)
+    bg = colors[0][1] if colors else (0, 0, 0)
+    px = im.load()
+    content = 0
+    x0 = y0 = 1 << 30
+    x1 = y1 = -1
+    for y in range(h):
+        for x in range(w):
+            c = px[x, y]
+            if abs(c[0] - bg[0]) + abs(c[1] - bg[1]) + abs(c[2] - bg[2]) > 12:
+                content += 1
+                if x < x0:
+                    x0 = x
+                if y < y0:
+                    y0 = y
+                if x > x1:
+                    x1 = x
+                if y > y1:
+                    y1 = y
+    bbox = [x0, y0, x1 - x0 + 1, y1 - y0 + 1] if content else None
+    centroid = [round((x0 + x1) / 2.0, 2), round((y0 + y1) / 2.0, 2)] if content else None
+    return {"size": [w, h], "colors": len(colors), "bg": list(bg),
+            "content_px": content, "bbox": bbox, "centroid": centroid}
+
+
+def native_frame_diff(a_png, b_png, tol=8):
+    from PIL import Image, ImageChops
+    a = Image.open(a_png).convert("RGB")
+    b = Image.open(b_png).convert("RGB")
+    if a.size != b.size:
+        return -1
+    diff = ImageChops.difference(a, b)
+    r, g, bl = diff.split()
+    worst = ImageChops.lighter(ImageChops.lighter(r, g), bl)
+    hist = worst.histogram()
+    return sum(hist[tol + 1:])
+
+
+def validate_native_trace(doc, name, sequence, seq_sha):
+    problems = []
+    if not isinstance(doc, dict):
+        return ["trace is not a JSON object"]
+    if doc.get("schema") != NATIVE_TRACE_SCHEMA:
+        problems.append("trace schema %r is not %r" % (doc.get("schema"), NATIVE_TRACE_SCHEMA))
+    if doc.get("scenario") != name:
+        problems.append("trace scenario %r is not %r" % (doc.get("scenario"), name))
+    meta = doc.get("sequence") or {}
+    if meta.get("sha256") != seq_sha:
+        problems.append("trace sequence sha256 %r does not match the committed sequence"
+                        % (meta.get("sha256"),))
+    c3_scan_forbidden(doc, problems)
+    plan = native_plan(sequence)
+    ticks = doc.get("ticks")
+    if not isinstance(ticks, list):
+        problems.append("trace ticks is not a list")
+        return problems
+    if len(ticks) != len(plan):
+        problems.append("trace has %d ticks, the sequence plan has %d" % (len(ticks), len(plan)))
+    for index, rec in enumerate(ticks):
+        if not isinstance(rec, dict):
+            problems.append("tick %d is not an object" % index)
+            continue
+        if rec.get("index") != index:
+            problems.append("tick %d declares index %r" % (index, rec.get("index")))
+        if index < len(plan) and rec.get("phase") != plan[index]:
+            problems.append("tick %d phase %r is not %r" % (index, rec.get("phase"), plan[index]))
+        actor = rec.get("actor")
+        if not isinstance(actor, dict):
+            problems.append("tick %d has no actor record" % index)
+        else:
+            for key in ("vid", "has", "x", "y", "z", "yaw"):
+                if key not in actor:
+                    problems.append("tick %d actor has no %s" % (index, key))
+        camera = rec.get("camera")
+        if not isinstance(camera, dict):
+            problems.append("tick %d has no camera record" % index)
+        else:
+            for key, size in (("params", 4), ("eye", 3), ("target", 3)):
+                value = camera.get(key)
+                if not isinstance(value, list) or len(value) != size:
+                    problems.append("tick %d camera.%s is not a %d-list" % (index, key, size))
+        if not isinstance(rec.get("engine_time"), (int, float)):
+            problems.append("tick %d has no engine_time" % index)
+        offline = rec.get("offline")
+        if not isinstance(offline, dict) or not isinstance(offline.get("connected"), int):
+            problems.append("tick %d has no offline.connected" % index)
+    return problems
+
+
+def native_trace_checks(doc, name, sequence):
+    """Independent assertions re-evaluated from the trace alone."""
+    checks = []
+
+    def add(label, expected, actual, passed):
+        checks.append({"name": label, "expected": expected, "actual": actual,
+                       "pass": bool(passed)})
+
+    ticks = doc.get("ticks") or []
+    if not ticks:
+        add("trace_ticks", {"min": 1}, {"ticks": 0}, False)
+        return checks
+    spawn = sequence.get("actor", {}).get("spawn", [20000, 20000, 0])
+    look_height = float(sequence.get("camera", {}).get("height", 95.0))
+
+    bad_vid = [rec["index"] for rec in ticks
+               if rec["actor"].get("has") != 1 or rec["actor"].get("vid") != 1]
+    add("actor_vid_exists", {"vid": 1, "has": 1}, {"bad_ticks": bad_vid}, not bad_vid)
+
+    first = ticks[0]["actor"]
+    add("spawn_position", spawn,
+        [first.get("x"), first.get("y"), first.get("z")],
+        abs(first["x"] - spawn[0]) <= 0.01 and abs(first["y"] - spawn[1]) <= 0.01
+        and abs(first["z"] - spawn[2]) <= 0.01)
+
+    idle = native_phase_rows(ticks, sequence, "idle_start")
+    idle_range = [0.0, 0.0, 0.0]
+    for axis, key in ((0, "x"), (1, "y"), (2, "z")):
+        values = [row["actor"][key] for row in idle]
+        if values:
+            idle_range[axis] = max(values) - min(values)
+    add("idle_stationary", {"max_range": 0.01}, {"range": idle_range},
+        bool(idle) and max(idle_range) <= 0.01)
+
+    def phase_move(phase_id):
+        rows = native_phase_rows(ticks, sequence, phase_id)
+        if len(rows) < 2:
+            return 0.0, 0.0, (0.0, 0.0)
+        a = rows[0]["actor"]
+        b = rows[-1]["actor"]
+        dx = b["x"] - a["x"]
+        dy = b["y"] - a["y"]
+        dist = math.hypot(dx, dy)
+        duration = rows[-1]["engine_time"] - rows[0]["engine_time"]
+        speed = dist / duration if duration > 0 else 0.0
+        return dist, speed, (dx, dy)
+
+    a_dist, a_speed, a_vec = phase_move("hold_a")
+    add("hold_a_advances", {"min_distance": 5.0, "min_speed": 20.0},
+        {"distance": round(a_dist, 4), "speed": round(a_speed, 4)},
+        a_dist >= 5.0 and a_speed >= 20.0)
+
+    s_a_dist, _s_a_speed, _s_a_vec = phase_move("settle_a")
+    tol_a = max(0.5, 0.02 * a_dist)
+    add("release_a_stops", {"max_distance": round(tol_a, 4)},
+        {"distance": round(s_a_dist, 4)}, s_a_dist <= tol_a)
+
+    rotate = native_phase_rows(ticks, sequence, "rotate_cam")
+    add("camera_orbit_applied", {"start": 0.0, "orbit": 90.0},
+        {"start": ticks[0]["camera"]["params"][2],
+         "orbit": rotate[-1]["camera"]["params"][2] if rotate else None},
+        abs(ticks[0]["camera"]["params"][2]) <= 0.5
+        and bool(rotate) and abs(rotate[-1]["camera"]["params"][2] - 90.0) <= 0.5)
+
+    hold_a = native_phase_rows(ticks, sequence, "hold_a")
+    hold_b = native_phase_rows(ticks, sequence, "hold_b")
+    yaw_a = hold_a[-1]["actor"]["yaw"] if hold_a else None
+    yaw_b = hold_b[-1]["actor"]["yaw"] if hold_b else None
+    yaw_delta = native_wrap(yaw_b - yaw_a) if (yaw_a is not None and yaw_b is not None) else None
+    add("yaw_responds_90", {"abs_delta_deg": [60.0, 120.0]},
+        {"yaw_a": yaw_a, "yaw_b": yaw_b,
+         "delta": round(yaw_delta, 3) if yaw_delta is not None else None},
+        yaw_delta is not None and 60.0 <= abs(yaw_delta) <= 120.0)
+
+    b_dist, b_speed, b_vec = phase_move("hold_b")
+    dot = None
+    if a_dist > 0 and b_dist > 0:
+        dot = (a_vec[0] * b_vec[0] + a_vec[1] * b_vec[1]) / (a_dist * b_dist)
+    add("hold_b_turns", {"min_distance": 5.0, "min_speed": 20.0, "max_dot": 0.5},
+        {"distance": round(b_dist, 4), "speed": round(b_speed, 4),
+         "dot": round(dot, 4) if dot is not None else None},
+        b_dist >= 5.0 and b_speed >= 20.0 and dot is not None and dot <= 0.5)
+
+    s_b_dist, _s_b_speed, _s_b_vec = phase_move("settle_b")
+    tol_b = max(0.5, 0.02 * b_dist)
+    add("release_b_stops", {"max_distance": round(tol_b, 4)},
+        {"distance": round(s_b_dist, 4)}, s_b_dist <= tol_b)
+
+    add("motion_sequence", {"order": ["idle_start", "hold_a", "settle_a", "hold_b", "settle_b"]},
+        {"idle": 0.0, "hold_a": round(a_dist, 3), "settle_a": round(s_a_dist, 3),
+         "hold_b": round(b_dist, 3), "settle_b": round(s_b_dist, 3)},
+        bool(idle) and a_dist >= 5.0 and b_dist >= 5.0
+        and s_a_dist <= tol_a and s_b_dist <= tol_b)
+
+    follow_bad = []
+    for index in range(1, len(ticks)):
+        prev = ticks[index - 1]["actor"]
+        target = ticks[index]["camera"]["target"]
+        if (abs(target[0] - prev["x"]) > 2.0
+                or abs(target[1] + prev["y"]) > 2.0
+                or abs(target[2] - look_height) > 2.0):
+            follow_bad.append({"tick": index, "target": target,
+                               "previous_actor": [prev["x"], prev["y"]]})
+    add("camera_target_follows_actor",
+        {"target": "previous tick actor (x, -y), z = camera height", "tolerance": 2.0},
+        {"checked": len(ticks) - 1, "bad": follow_bad[:4]}, not follow_bad)
+
+    offline_bad = [rec["index"] for rec in ticks if rec["offline"]["connected"] != 0]
+    add("offline_not_connected", {"connected": 0}, {"bad_ticks": offline_bad},
+        not offline_bad)
+
+    times = [rec["engine_time"] for rec in ticks]
+    monotonic = all(times[i + 1] >= times[i] for i in range(len(times) - 1))
+    add("engine_time_monotonic", {"seconds": ">= 0.5"}, {"elapsed": round(times[-1] - times[0], 4)},
+        monotonic and (times[-1] - times[0]) >= 0.5)
+
+    scene_failed = [a["name"] for a in doc.get("assertions", []) if not a.get("pass")]
+    present = {a.get("name") for a in doc.get("assertions", [])}
+    missing = [n for n in NATIVE_SCENE_ASSERTIONS if n not in present]
+    add("scene_assertions", {"required": len(NATIVE_SCENE_ASSERTIONS)},
+        {"failed": scene_failed, "missing": missing},
+        not scene_failed and not missing)
+    return checks
+
+
+def run_native(name, accept=False, candidate=False):
+    """Run one native witness scenario: client run, trace validation, checks."""
+    from PIL import Image
+    res = {"scenario": name, "kind": "native", "exit_code": -1, "timed_out": False,
+           "seconds": 0.0, "checks": [], "captures": [], "trace": None,
+           "scene_assertions": [], "problems": []}
+    problem = validate_run_dir()
+    if problem:
+        res["problems"].append(problem)
+        res["ok"] = False
+        res["error"] = problem
+        return res
+    seq_file, seq_sha, seq_problems = c3_sequence_paths(name)
+    if seq_problems:
+        res["problems"].extend(seq_problems)
+        res["ok"] = False
+        res["error"] = seq_problems[0]
+        return res
+    sequence = json.loads(seq_file.read_text())
+    if (sequence.get("schema") != NATIVE_SEQUENCE_SCHEMA
+            or sequence.get("sequence") != name):
+        res["problems"].append("sequence %s schema/id mismatch" % seq_file.name)
+        res["ok"] = False
+        return res
+    state_dir = RUN_DIR / C3_STATE_DIR
+    state_dir.mkdir(exist_ok=True)
+    trace_path = state_dir / (name + ".json")
+    if trace_path.is_symlink() or trace_path.exists():
+        trace_path.unlink()
+    for entry in sequence.get("captures", []):
+        old = RUN_DIR / CAPTURE_DIR / entry["name"]
+        if old.is_symlink() or old.exists():
+            try:
+                old.unlink()
+            except OSError as exc:
+                res["problems"].append("cannot remove stale capture %s: %s"
+                                       % (entry["name"], exc))
+    log = RUN_DIR / "logs" / (name + ".log")
+    env = dict(os.environ)
+    env.update({
+        "LD_LIBRARY_PATH": str(RUN_DIR / "runtime"),
+        "OPENMT2_TESTROOM": "1",
+        "OPENMT2_PYTHON_STDLIB": str(LIB_REAL),
+        "OPENMT2_TESTROOM_RUN_DIR": str(RUN_DIR),
+        "OPENMT2_E07_MODE": "native",
+        "OPENMT2_E07_SEQUENCE": seq_file.name,
+    })
+    started = time.time()
+    timed_out = False
+    with open(log, "wb") as out:
+        proc = subprocess.Popen(["./openmt2"], cwd=str(RUN_DIR), env=env, stdout=out,
+                                stderr=out, start_new_session=True)
+        try:
+            proc.wait(timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+    log_text = log.read_text(errors="replace")
+    res["exit_code"] = proc.returncode
+    res["timed_out"] = timed_out
+    res["seconds"] = round(time.time() - started, 2)
+    script_errors = [l for l in log_text.splitlines() if ":: script call " in l]
+    callback_failures = [l for l in log_text.splitlines() if "script callback failure" in l]
+    res["script_errors"] = script_errors
+    res["callback_failures"] = callback_failures
+    if timed_out:
+        res["problems"].append("timed out")
+    if res["exit_code"] != 0:
+        res["problems"].append("client exit code %s" % res["exit_code"])
+    if script_errors:
+        res["problems"].append("%d script error line(s)" % len(script_errors))
+    if callback_failures:
+        res["problems"].append("%d script callback failure line(s)" % len(callback_failures))
+    post_problem = validate_run_dir()
+    cap_dir = RUN_DIR / CAPTURE_DIR
+    if post_problem is None and not cap_dir.is_dir():
+        post_problem = "capture dir is not a real directory after the run: %s" % cap_dir
+    if post_problem is not None:
+        res["problems"].append(post_problem)
+
+    trace = None
+    if trace_path.is_symlink():
+        res["problems"].append("trace is a symlink")
+    elif not trace_path.is_file():
+        res["problems"].append("missing trace: state/%s.json was not written" % name)
+    elif trace_path.stat().st_mtime < started - 1.0:
+        res["problems"].append("stale trace: state/%s.json predates this run" % name)
+    else:
+        raw = trace_path.read_bytes()
+        res["trace"] = {"path": "state/%s.json" % name, "bytes": len(raw),
+                        "sha256": hashlib.sha256(raw).hexdigest()}
+        try:
+            trace = json.loads(raw)
+        except ValueError as exc:
+            res["problems"].append("trace is not valid JSON: %s" % exc)
+    if trace is not None:
+        trace_problems = validate_native_trace(trace, name, sequence, seq_sha)
+        res["trace"]["problems"] = trace_problems
+        res["trace"]["valid"] = not trace_problems
+        res["problems"].extend(trace_problems)
+        res["scene_assertions"] = trace.get("assertions", [])
+        res["checkpoints"] = trace.get("checkpoints", {})
+        checks = native_trace_checks(trace, name, sequence)
+        res["checks"] = checks
+        for check in checks:
+            if not check["pass"]:
+                res["problems"].append("check %s failed (expected %r, actual %r)"
+                                       % (check["name"], check["expected"], check["actual"]))
+
+    pngs = {}
+    stats = {}
+    for entry in sequence.get("captures", []):
+        shot_path = cap_dir / entry["name"]
+        if shot_path.is_symlink():
+            res["problems"].append("capture %s is a symlink" % entry["name"])
+            continue
+        if not shot_path.is_file():
+            res["problems"].append("capture %s was not written" % entry["name"])
+            continue
+        png = RUN_DIR / "frames" / (name + "__" + entry["id"] + ".png")
+        try:
+            Image.open(shot_path).convert("RGB").save(png)
+        except Exception as exc:
+            res["problems"].append("capture %s is not a readable TGA: %s: %s"
+                                   % (entry["name"], exc.__class__.__name__, exc))
+            continue
+        st = native_frame_stats(png)
+        pngs[entry["id"]] = png
+        stats[entry["id"]] = st
+        res["captures"].append({"id": entry["id"], "tick": entry["tick"],
+                                "name": entry["name"], "png": str(png),
+                                "bytes": shot_path.stat().st_size,
+                                "colors": st["colors"], "content_px": st["content_px"],
+                                "bbox": st["bbox"], "centroid": st["centroid"]})
+    if len(pngs) != len(sequence.get("captures", [])):
+        res["problems"].append("captures incomplete: %d of %d"
+                               % (len(pngs), len(sequence.get("captures", []))))
+    else:
+        image_checks = []
+        for cap_id, st in sorted(stats.items()):
+            image_checks.append({"name": "frame_%s_has_actor" % cap_id,
+                                 "expected": {"min_content_px": 40},
+                                 "actual": {"content_px": st["content_px"],
+                                            "colors": st["colors"]},
+                                 "pass": st["content_px"] >= 40})
+        if "idle" in pngs and "hold_a" in pngs:
+            d = native_frame_diff(pngs["idle"], pngs["hold_a"])
+            image_checks.append({"name": "frame_idle_differs_from_hold",
+                                 "expected": {"min_differing_px": 20},
+                                 "actual": {"differing_px": d}, "pass": d >= 20})
+        if "hold_a" in pngs and "hold_b" in pngs:
+            d = native_frame_diff(pngs["hold_a"], pngs["hold_b"])
+            image_checks.append({"name": "frame_hold_a_differs_from_hold_b",
+                                 "expected": {"min_differing_px": 20},
+                                 "actual": {"differing_px": d}, "pass": d >= 20})
+        res["image_checks"] = image_checks
+        for check in image_checks:
+            if not check["pass"]:
+                res["problems"].append("image check %s failed (expected %r, actual %r)"
+                                       % (check["name"], check["expected"], check["actual"]))
+
+    diag = {
+        "init_lines": sum(1 for l in log_text.splitlines() if l.startswith("NATIVE init ")),
+        "done_lines": sum(1 for l in log_text.splitlines() if l.startswith("NATIVE done ")),
+        "trace_lines": sum(1 for l in log_text.splitlines() if l.startswith("NATIVE trace ")),
+        "loop_enter": sum(1 for l in log_text.splitlines() if "Entering main engine loop" in l),
+        "loop_exit": sum(1 for l in log_text.splitlines() if "Main engine loop terminated" in l),
+        "captured_lines": sum(1 for l in log_text.splitlines() if "frame captured" in l),
+        "connect_lines": [l for l in log_text.splitlines()
+                          if "connected" in l.lower() or "ConnectToAccountServer" in l
+                          or "socket" in l.lower()][:4],
+        "sdl_lines": [l for l in log_text.splitlines() if l.startswith("[SDL2]")][:4],
+        "present_errors": [l for l in log_text.splitlines()
+                           if "present" in l.lower() and ("fail" in l.lower()
+                                                          or "error" in l.lower())],
+    }
+    res["client_log"] = diag
+    if diag["connect_lines"]:
+        res["problems"].append("client log shows connection lines: %r" % diag["connect_lines"][:2])
+    if diag["present_errors"]:
+        res["problems"].append("present errors in the client log: %r" % diag["present_errors"][:2])
+    for key, want in (("init_lines", 1), ("done_lines", 1), ("trace_lines", 1),
+                      ("loop_enter", 1), ("loop_exit", 1)):
+        if diag[key] != want:
+            res["problems"].append("client log %s=%r, expected %r" % (key, diag[key], want))
+
+    refusal = list(res["problems"])
+    if timed_out:
+        refusal.append("timed out")
+    if res["exit_code"] != 0:
+        refusal.append("client exit code %s" % res["exit_code"])
+    if script_errors:
+        refusal.append("%d script error line(s)" % len(script_errors))
+    if callback_failures:
+        refusal.append("%d script callback failure line(s)" % len(callback_failures))
+
+    golden_id = "hold_a"
+    golden_png = pngs.get(golden_id)
+    golden_file = GOLDEN_DIR / (name + ".png")
+    res["golden_capture"] = golden_id
+    if accept:
+        if refusal:
+            res["golden"] = "refused: " + "; ".join(refusal)
+        elif golden_png is None:
+            res["golden"] = "refused: golden capture %s missing" % golden_id
+        else:
+            GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
+            Image.open(golden_png).save(golden_file)
+            res["golden"] = "written"
+    elif golden_png is not None:
+        if golden_file.is_file():
+            sim, extra = similarity(golden_file, golden_png)
+            res["similarity"] = round(sim, 3)
+            res["matches_golden"] = sim >= MIN_SIMILARITY
+            res["diff"] = extra
+            res["golden"] = "matched" if res["matches_golden"] else "mismatched"
+        else:
+            res["matches_golden"] = None
+            res["note"] = "no golden for %s (candidate stage)" % name
+    golden_ok = True
+    if accept:
+        golden_ok = res.get("golden") == "written"
+    else:
+        golden_ok = res.get("matches_golden", None)
+        if golden_ok is None:
+            golden_ok = candidate
+    res["ok"] = (not res["problems"] and res["exit_code"] == 0 and not timed_out
+                 and not script_errors and not callback_failures and bool(golden_ok))
+    return res
+
+
 def selftest_c3_accept_refusals():
     """accept must refuse a c3 golden unless every gate passed."""
     global GOLDEN_DIR, TIMEOUT, RUN_DIR
@@ -2194,7 +2697,7 @@ def main():
     if mode not in ("run", "accept"):
         sys.exit("usage: e06_testroom.py run|accept|selftest|selftest-c3 [--candidate] "
                  "[scenario ...]")
-    known = list(SCENARIOS) + list(C3_SCENARIOS)
+    known = list(SCENARIOS) + list(C3_SCENARIOS) + list(NATIVE_SCENARIOS)
     unknown = [n for n in names if n not in known]
     if unknown:
         print("e06_testroom: unknown scenario(s): %s (known: %s)"
@@ -2205,6 +2708,8 @@ def main():
     for name in names:
         if name in C3_SCENARIOS:
             results.append(run_c3(name, accept=(mode == "accept"), candidate=candidate))
+        elif name in NATIVE_SCENARIOS:
+            results.append(run_native(name, accept=(mode == "accept"), candidate=candidate))
         else:
             results.append(run_scenario(name, accept=(mode == "accept")))
     summary = {"mode": mode, "tolerance": TOLERANCE, "min_similarity": MIN_SIMILARITY,
@@ -2224,6 +2729,19 @@ def main():
                      img_pass, len(img), r.get("similarity", "-"),
                      r.get("golden") or r.get("note", "pending"),
                      ("cp_failed=" + cps_failed) if cps_failed != "-" else ""))
+            continue
+        if r.get("kind") == "native":
+            cks = r.get("checks", [])
+            ck_pass = sum(1 for c in cks if c.get("pass"))
+            img = r.get("image_checks", [])
+            img_pass = sum(1 for c in img if c.get("pass"))
+            ck_failed = ",".join(c["name"] for c in cks if not c.get("pass")) or "-"
+            print("%-15s ok=%-5s exit=%-3s trace=%-5s checks=%d/%d img=%d/%d sim=%-7s golden=%-10s %s"
+                  % (r["scenario"], r["ok"], r["exit_code"],
+                     (r.get("trace") or {}).get("valid", "-"), ck_pass, len(cks),
+                     img_pass, len(img), r.get("similarity", "-"),
+                     r.get("golden") or r.get("note", "pending"),
+                     ("ck_failed=" + ck_failed) if ck_failed != "-" else ""))
             continue
         shot = r.get("screenshot") or {}
         note = "TIMEOUT" if r["timed_out"] else ""
