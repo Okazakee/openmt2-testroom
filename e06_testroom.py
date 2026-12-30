@@ -302,7 +302,49 @@ def check_expectations(name, png):
     return problems, samples
 
 
-def run_scenario(name, accept=False):
+# N-08: every control the driver gives a child process is an EXPLICIT argument
+# of that invocation, never inherited from the parent environment.  A child
+# env starts as a copy of os.environ with all testroom control variables
+# removed; only an explicitly requested control is added back.  This is what
+# keeps OPENMT2_TESTROOM_FIXED_STEP / MUTATE out of legacy E06/E07 replays and
+# launcher-style runs even when the operator's shell exports them.
+CHILD_ENV_CONTROLS = (
+    "OPENMT2_TESTROOM_FIXED_STEP", "OPENMT2_TESTROOM_MUTATE",
+    "OPENMT2_TESTROOM_BREAK", "OPENMT2_TESTROOM_RENDER_FAULT",
+    "OPENMT2_TESTROOM_SCENARIO", "OPENMT2_TESTROOM_SHOT",
+    "OPENMT2_E07_MODE", "OPENMT2_E07_SEQUENCE", "OPENMT2_E07_MUTATE",
+    "OPENMT2_E07_BREAK", "OPENMT2_E07_TICKS", "OPENMT2_E07_SHOT",
+    "OPENMT2_E07_FAIL_AFTER_CREATE",
+)
+
+
+def child_env(controls=None):
+    """Child environment with all testroom controls stripped, plus `controls`.
+
+    `controls` values of None leave the variable unset.  Callers pass only the
+    controls they intend this child to receive (fixed-step and mutate are set
+    on the native child alone, the E06/E07 negative controls only on the
+    specific legacy negative that asks for them).
+    """
+    env = dict(os.environ)
+    for name in CHILD_ENV_CONTROLS:
+        env.pop(name, None)
+    for name, value in (controls or {}).items():
+        if value is None:
+            env.pop(name, None)
+        else:
+            env[name] = str(value)
+    return env
+
+
+def run_scenario(name, accept=False, mutate=False, break_=False, extra_env=None):
+    """Legacy E06 scenario run.
+
+    The legacy mutation/break negative controls are explicit arguments
+    (`mutate=True`, `break_=True`), never read from the parent environment;
+    `extra_env` exists only for the selftest that checks the pack's parsing of
+    explicit control values.
+    """
     from PIL import Image
     problem = validate_run_dir()
     if problem:
@@ -318,15 +360,21 @@ def run_scenario(name, accept=False):
     if shot.is_symlink() or shot.exists():
         shot.unlink()
     log = RUN_DIR / "logs" / (name + ".log")
-    env = dict(os.environ)
-    env.update({
+    controls = {
         "LD_LIBRARY_PATH": str(RUN_DIR / "runtime"),
         "OPENMT2_TESTROOM": "1",
         "OPENMT2_PYTHON_STDLIB": str(LIB_REAL),
         "OPENMT2_TESTROOM_SCENARIO": name,
         "OPENMT2_TESTROOM_RUN_DIR": str(RUN_DIR),
         "OPENMT2_TESTROOM_SHOT": shot_name,
-    })
+    }
+    if mutate:
+        controls["OPENMT2_TESTROOM_MUTATE"] = "1"
+    if break_:
+        controls["OPENMT2_TESTROOM_BREAK"] = "1"
+    if extra_env:
+        controls.update(extra_env)
+    env = child_env(controls)
     started = time.time()
     timed_out = False
     with open(log, "wb") as out:
@@ -1549,8 +1597,12 @@ def c3_image_checks(name, pngs, stats):
     return problems, checks
 
 
-def run_c3(name, accept=False, candidate=False):
-    """Run one c3 scenario: client replay, trace validation, checkpoints, frames."""
+def run_c3(name, accept=False, candidate=False, mutate=None, break_=False):
+    """Run one c3 scenario: client replay, trace validation, checkpoints, frames.
+
+    The E07 negative controls are explicit arguments (`mutate="draw"|"pose"`,
+    `break_=True`), never inherited from the parent environment (N-08).
+    """
     from PIL import Image
     res = {"scenario": name, "kind": "c3", "exit_code": -1, "timed_out": False,
            "seconds": 0.0, "checkpoints": [], "captures": [], "trace": None,
@@ -1588,15 +1640,19 @@ def run_c3(name, accept=False, candidate=False):
                 res["problems"].append("cannot remove stale capture %s: %s"
                                        % (entry["name"], exc))
     log = RUN_DIR / "logs" / (name + ".log")
-    env = dict(os.environ)
-    env.update({
+    controls = {
         "LD_LIBRARY_PATH": str(RUN_DIR / "runtime"),
         "OPENMT2_TESTROOM": "1",
         "OPENMT2_PYTHON_STDLIB": str(LIB_REAL),
         "OPENMT2_TESTROOM_RUN_DIR": str(RUN_DIR),
         "OPENMT2_E07_MODE": "replay",
         "OPENMT2_E07_SEQUENCE": seq_file.name,
-    })
+    }
+    if mutate:
+        controls["OPENMT2_E07_MUTATE"] = mutate
+    if break_:
+        controls["OPENMT2_E07_BREAK"] = "1"
+    env = child_env(controls)
     started = time.time()
     timed_out = False
     with open(log, "wb") as out:
@@ -1821,17 +1877,21 @@ def run_c3(name, accept=False, candidate=False):
 # ===========================================================================
 NATIVE_SCENARIOS = ["c3_native_move", "c3_native_map", "c3_native_map_open"]
 NATIVE_SEQUENCE_SCHEMA = "e07-native-replay-1"
-# trace schema 3 = schema 2 (one trace row per OnUpdate, key edges and goto
-# dispatches logged and bound to the plan) plus the B-01 animation readback
-# per tick (motion index/key/type, clip_time, bone pose).  Schema 1/2 traces
-# stay valid read-only: the later fields are optional there.
-NATIVE_TRACE_SCHEMA = "e07-native-trace-3"
+# trace schema 4 = schema 3 (one trace row per OnUpdate, key edges and goto
+# dispatches logged and bound to the plan, B-01 animation readback per tick:
+# motion index/key/type, clip_time, bone pose) plus B-03 RENDER OWNERSHIP: each
+# row carries `renders`, the number of drawn frames owned by that update (a
+# fresh fixed-step trace must have exactly 1 per tick) and counts carries
+# `renders_unowned` (must be 0).  Schema 1/2/3 stay valid read-only archives:
+# the later fields are optional there.
+NATIVE_TRACE_SCHEMA = "e07-native-trace-4"
 NATIVE_TRACE_SCHEMAS = ("e07-native-trace-1", "e07-native-trace-2",
-                        "e07-native-trace-3")
+                        "e07-native-trace-3", "e07-native-trace-4")
 NATIVE_ANIM_SCENE_ASSERTIONS = [
     "motion_identity", "clip_time_advances", "pose_advances",
     "locomotion_with_clip",
 ]
+NATIVE_RENDER_ASSERTION = "render_ownership"
 NATIVE_WAIT_INDEX = 1
 NATIVE_RUN_INDEX = 3
 NATIVE_CLIP_STEP = (0.010, 0.020)
@@ -2075,15 +2135,18 @@ def validate_native_trace(doc, name, sequence, seq_sha, archived=False):
         if schema not in NATIVE_TRACE_SCHEMAS:
             problems.append("trace schema %r is not one of %r"
                             % (schema, list(NATIVE_TRACE_SCHEMAS)))
-        strict = schema in ("e07-native-trace-2", "e07-native-trace-3")
-        schema3 = (schema == "e07-native-trace-3")
+        strict = schema in ("e07-native-trace-2", "e07-native-trace-3",
+                            "e07-native-trace-4")
+        schema3 = schema in ("e07-native-trace-3", "e07-native-trace-4")
+        schema4 = (schema == "e07-native-trace-4")
     else:
         if schema != NATIVE_TRACE_SCHEMA:
             problems.append("fresh native execution requires trace schema %r, got %r "
-                            "(schemas 1/2 are archive-only)"
+                            "(schemas 1/2/3 are archive-only)"
                             % (NATIVE_TRACE_SCHEMA, schema))
         strict = True
         schema3 = True
+        schema4 = True
     if doc.get("scenario") != name:
         problems.append("trace scenario %r is not %r" % (doc.get("scenario"), name))
     meta = doc.get("sequence") or {}
@@ -2180,6 +2243,15 @@ def validate_native_trace(doc, name, sequence, seq_sha, archived=False):
                     or not all(native_is_number(v) for v in pose)):
                 problems.append("tick %d pose %r is not a finite 3-list"
                                 % (index, pose))
+        if schema4:
+            renders = rec.get("renders")
+            if not native_is_int(renders) or renders < 0:
+                problems.append("tick %d renders %r is not a non-negative integer"
+                                % (index, renders))
+            elif renders != 1:
+                problems.append("tick %d render ownership: %d drawn frame(s), "
+                                "expected exactly 1 owned by this update"
+                                % (index, renders))
         etime = rec.get("engine_time")
         if not native_is_number(etime):
             problems.append("tick %d engine_time is not a finite number (%r)"
@@ -2411,12 +2483,37 @@ def native_anim_trace_checks(doc, ticks, sequence, add):
         {"phases": together}, any(q["advances"] for q in together))
 
 
+def native_render_trace_check(doc, add):
+    """B-03: render ownership re-evaluated from the trace alone.
+
+    Schema 4: every tick row owns exactly one drawn frame (`renders` == 1) and
+    `counts.renders_unowned` is 0.  An omitted render (0) or a duplicate (2)
+    fails here as well as in the fresh validator/evidence gate.
+    """
+    ticks = doc.get("ticks") or []
+    bad = []
+    for rec in ticks:
+        if not isinstance(rec, dict):
+            bad.append({"tick": None, "renders": "row is not an object"})
+            continue
+        n = rec.get("renders")
+        if not (native_is_int(n) and n == 1):
+            bad.append({"tick": rec.get("index"), "renders": n})
+    counts = doc.get("counts") or {}
+    unowned = counts.get("renders_unowned")
+    add("render_ownership",
+        {"renders_per_tick": 1, "renders_unowned": 0},
+        {"bad_ticks": bad[:6], "bad_count": len(bad),
+         "renders_unowned": unowned, "ticks": len(ticks)},
+        bool(ticks) and not bad and native_is_int(unowned) and unowned == 0)
+
+
 def native_trace_checks(doc, name, sequence, archived=False):
     """Independent assertions re-evaluated from the trace alone.
 
-    A fresh run (archived=False) always evaluates the animation witness; the
-    archived path (archived=True) keeps schema-1/2 traces readable without
-    the schema-3 fields."""
+    A fresh run (archived=False) always evaluates the animation witness and
+    the render-ownership check; the archived path (archived=True) keeps
+    schema-1/2/3 traces readable without the schema-4 fields."""
     if isinstance(sequence.get("map"), dict):
         return native_map_trace_checks(doc, name, sequence, archived=archived)
     checks = []
@@ -2538,12 +2635,18 @@ def native_trace_checks(doc, name, sequence, archived=False):
     add("engine_time_monotonic", {"seconds": ">= 0.5"}, {"elapsed": round(times[-1] - times[0], 4)},
         monotonic and (times[-1] - times[0]) >= 0.5)
 
-    anim_required = (not archived) or doc.get("schema") == "e07-native-trace-3"
+    render_required = (not archived) or doc.get("schema") == NATIVE_TRACE_SCHEMA
+    anim_required = (not archived) or doc.get("schema") in (
+        "e07-native-trace-3", "e07-native-trace-4")
     if anim_required:
         native_anim_trace_checks(doc, ticks, sequence, add)
+    if render_required:
+        native_render_trace_check(doc, add)
     required = list(NATIVE_SCENE_ASSERTIONS)
     if anim_required:
         required += NATIVE_ANIM_SCENE_ASSERTIONS
+    if render_required:
+        required.append(NATIVE_RENDER_ASSERTION)
     scene_failed = [a["name"] for a in doc.get("assertions", []) if not a.get("pass")]
     present = {a.get("name") for a in doc.get("assertions", [])}
     missing = [n for n in required if n not in present]
@@ -2855,14 +2958,20 @@ def native_map_trace_checks(doc, name, sequence, archived=False):
         {"elapsed": round(times[-1] - times[0], 4)},
         monotonic and (times[-1] - times[0]) >= 2.0)
 
-    anim_required = (not archived) or doc.get("schema") == "e07-native-trace-3"
+    render_required = (not archived) or doc.get("schema") == NATIVE_TRACE_SCHEMA
+    anim_required = (not archived) or doc.get("schema") in (
+        "e07-native-trace-3", "e07-native-trace-4")
     if anim_required:
         native_anim_trace_checks(doc, ticks, sequence, add)
+    if render_required:
+        native_render_trace_check(doc, add)
     required = [n for n in NATIVE_MAP_SCENE_ASSERTIONS
                 if n not in ("wall_blocks_advance", "wall_open_crosses")]
     required.append("wall_blocks_advance" if block else "wall_open_crosses")
     if anim_required:
         required += NATIVE_ANIM_SCENE_ASSERTIONS
+    if render_required:
+        required.append(NATIVE_RENDER_ASSERTION)
     scene_failed = [a["name"] for a in doc.get("assertions", []) if not a.get("pass")]
     present = {a.get("name") for a in doc.get("assertions", [])}
     missing = [n for n in required if n not in present]
@@ -2877,13 +2986,18 @@ FROZEN_CLIP_EXPECTED_FAILED = ["clip_time_advances", "locomotion_with_clip",
 
 
 def native_evidence_checks(trace, sequence, log_text):
-    """B-03 runtime gate: the schema-3 evidence contract on every fresh run.
+    """B-03 runtime gate: the schema-4 evidence contract on every fresh run.
 
-    Counts: trace `renders == updates == ticks == plan`, captures requested ==
-    completed == planned captures with no misses; the process log reports the
-    same counters plus exactly one extra exit-only render after trace
-    finalization.  The exact 17/16 ms engine clock and the clip clock alignment
-    are enforced by validate_native_trace and clip_time_advances."""
+    Render ownership (B-03): every trace row records its own drawn frames
+    (`renders`) and must have exactly 1 in fixed-step, capture ticks included;
+    counts.renders must equal the sum of the per-tick counts and be equal to
+    plan/ticks/updates; counts.renders_unowned (drawn frames no update owned)
+    must be 0.  Captures requested == completed == planned with no misses; the
+    process log reports the same counters plus exactly one extra exit-only
+    render after trace finalization.  The exact 17/16 ms engine clock and the
+    clip clock alignment are enforced by validate_native_trace and
+    clip_time_advances.
+    """
     checks = []
 
     def add(label, expected, actual, passed):
@@ -2896,23 +3010,40 @@ def native_evidence_checks(trace, sequence, log_text):
 
     plan_caps = len(sequence.get("captures", []))
     plan_ticks = sum(int(ph["ticks"]) for ph in sequence.get("phases", []))
+    rows = trace.get("ticks") or []
+    bad_render = []
+    row_renders = 0
+    for rec in rows:
+        if not isinstance(rec, dict):
+            bad_render.append({"tick": None, "renders": "row is not an object"})
+            continue
+        n = rec.get("renders")
+        if not native_is_int(n) or n != 1:
+            bad_render.append({"tick": rec.get("index"), "renders": n})
+        else:
+            row_renders += n
     counts = trace.get("counts")
     counts_ok = False
     if isinstance(counts, dict):
-        keys = ("ticks", "plan", "updates", "renders", "captures",
-                "captures_requested", "captures_completed", "captures_missed")
+        keys = ("ticks", "plan", "updates", "renders", "renders_unowned",
+                "captures", "captures_requested", "captures_completed",
+                "captures_missed")
         if all(native_is_int(counts.get(k)) for k in keys):
             counts_ok = (counts["ticks"] == plan_ticks == counts["plan"]
                          == counts["updates"] == counts["renders"]
-                         == len(trace.get("ticks") or [])
+                         == len(rows)
+                         == counts["renders_unowned"] + row_renders
                          and counts["captures"] == counts["captures_completed"]
                          == counts["captures_requested"] == plan_caps
                          and counts["captures_missed"] == 0)
-    add("counts_render_per_tick",
-        {"ticks": plan_ticks, "updates": plan_ticks, "renders": plan_ticks,
-         "captures_requested": plan_caps, "captures_completed": plan_caps,
-         "captures_missed": 0},
-        counts, counts_ok)
+    ownership_ok = (not bad_render and row_renders == plan_ticks and counts_ok)
+    add("render_ownership_per_tick",
+        {"renders_per_tick": 1, "ticks": plan_ticks, "renders": plan_ticks,
+         "renders_unowned": 0, "captures_requested": plan_caps,
+         "captures_completed": plan_caps, "captures_missed": 0},
+        {"bad_ticks": bad_render[:6], "bad_count": len(bad_render),
+         "sum_tick_renders": row_renders, "counts": counts},
+        ownership_ok)
 
     done = [l for l in log_text.splitlines() if l.startswith("NATIVE done ")]
     parsed = None
@@ -2940,15 +3071,18 @@ def native_evidence_checks(trace, sequence, log_text):
     return checks
 
 
-def run_native(name, accept=False, candidate=False, mutate=False):
+def run_native(name, accept=False, candidate=False, mutate=False,
+               render_fault=None, fail_after_create=None):
     """Run one native witness scenario: client run, trace validation, checks.
 
-    Fresh execution is fail-closed (B-03): the trace must be schema 3, the
-    plan/capture/clock/counts contract and the animation witness are mandatory,
-    and the golden may be staged (accept) only when every gate passed.
-    `mutate=True` sets OPENMT2_TESTROOM_MUTATE=1 for this child process only
-    (the frozen-clip negative); the caller environment never forwards the
-    native flags."""
+    Fresh execution is fail-closed (B-03): the trace must be schema 4, the
+    plan/capture/clock/render-ownership contract and the animation witness are
+    mandatory, and the golden may be staged (accept) only when every gate
+    passed.  N-08: the controls are explicit arguments, never inherited:
+    mutate=True sets OPENMT2_TESTROOM_MUTATE=1 for this child only (the
+    frozen-clip negative), render_fault="omit:<tick>"|"dup:<tick>" and
+    fail_after_create="after_create"|"after_select" are the negative-control
+    injections; fixed-step is always set on the native child."""
     from PIL import Image
     res = {"scenario": name, "kind": "native", "exit_code": -1, "timed_out": False,
            "seconds": 0.0, "checks": [], "captures": [], "trace": None,
@@ -2991,24 +3125,23 @@ def run_native(name, accept=False, candidate=False, mutate=False):
                 res["problems"].append("cannot remove stale capture %s: %s"
                                        % (entry["name"], exc))
     log = RUN_DIR / "logs" / (name + ".log")
-    env = dict(os.environ)
-    # N-08: the native flags are scoped to this native child and set explicitly;
-    # inherited values (fixed-step/mutate/break) are dropped first.
-    for flag in ("OPENMT2_TESTROOM_MUTATE", "OPENMT2_TESTROOM_BREAK",
-                 "OPENMT2_TESTROOM_FIXED_STEP", "OPENMT2_E07_MUTATE",
-                 "OPENMT2_E07_BREAK"):
-        env.pop(flag, None)
-    env.update({
+    controls = {
         "LD_LIBRARY_PATH": str(RUN_DIR / "runtime"),
         "OPENMT2_TESTROOM": "1",
         "OPENMT2_PYTHON_STDLIB": str(LIB_REAL),
         "OPENMT2_TESTROOM_RUN_DIR": str(RUN_DIR),
         "OPENMT2_E07_MODE": "native",
         "OPENMT2_E07_SEQUENCE": seq_file.name,
+        # the native fixed-step contract is scoped to this child only
         "OPENMT2_TESTROOM_FIXED_STEP": "1",
-    })
+    }
     if mutate:
-        env["OPENMT2_TESTROOM_MUTATE"] = "1"
+        controls["OPENMT2_TESTROOM_MUTATE"] = "1"
+    if render_fault:
+        controls["OPENMT2_TESTROOM_RENDER_FAULT"] = render_fault
+    if fail_after_create:
+        controls["OPENMT2_E07_FAIL_AFTER_CREATE"] = fail_after_create
+    env = child_env(controls)
     started = time.time()
     timed_out = False
     with open(log, "wb") as out:
@@ -3062,8 +3195,8 @@ def run_native(name, accept=False, candidate=False, mutate=False):
         except ValueError as exc:
             res["problems"].append("trace is not valid JSON: %s" % exc)
     if trace is not None:
-        # B-03: a fresh execution must be schema 3; the archive path is the
-        # only reader for schema 1/2 traces (check-archive).
+        # B-03: a fresh execution must be schema 4; the archive path is the
+        # only reader for schema 1/2/3 traces (check-archive).
         trace_problems = validate_native_trace(trace, name, sequence, seq_sha)
         res["trace"]["problems"] = trace_problems
         res["trace"]["valid"] = not trace_problems
@@ -3262,7 +3395,7 @@ def frozen_clip_negative(name="c3_native_move"):
 
     Runs the positive scenario, then the same scenario with the native clip
     freeze (OPENMT2_TESTROOM_MUTATE=1, fixed-step) and asserts:
-      * the frozen trace is a valid fresh schema-3 trace;
+      * the frozen trace is a valid fresh schema-4 trace;
       * exactly the expected check IDs fail: clip_time_advances, pose_advances,
         locomotion_with_clip and the aggregate scene_assertions;
       * actor, camera, engine clock, key edges, goto dispatch and motion identity
@@ -3336,7 +3469,7 @@ def frozen_clip_negative(name="c3_native_move"):
         and not pos_failed,
         {"ok": res_pos.get("ok"), "exit": res_pos.get("exit_code"),
          "failed": pos_failed, "golden": res_pos.get("golden")})
-    add("negative_trace_valid_schema3",
+    add("negative_trace_valid_schema4",
         (res_neg.get("trace") or {}).get("valid") is True and isinstance(neg_doc, dict)
         and neg_doc.get("schema") == NATIVE_TRACE_SCHEMA,
         {"valid": (res_neg.get("trace") or {}).get("valid"),
@@ -3428,11 +3561,7 @@ def selftest_c3_accept_refusals():
     before = digest()
     GOLDEN_DIR = tmpdir
     try:
-        os.environ["OPENMT2_E07_BREAK"] = "1"
-        try:
-            r = run_c3("c3_move", accept=True)
-        finally:
-            del os.environ["OPENMT2_E07_BREAK"]
+        r = run_c3("c3_move", accept=True, break_=True)
         checks.append(("c3 accept refuses valid PNG + callback failure",
                        str(r.get("golden", "")).startswith("refused")
                        and digest() == before
@@ -3502,11 +3631,7 @@ def selftest_c3():
     global RUN_DIR
     checks = []
     # 1. dropped movement event: dispatch/state failure, useful trace, rc 3
-    os.environ["OPENMT2_E07_BREAK"] = "1"
-    try:
-        r = run_c3("c3_move", candidate=True)
-    finally:
-        del os.environ["OPENMT2_E07_BREAK"]
+    r = run_c3("c3_move", candidate=True, break_=True)
     trace = None
     trace_path = RUN_DIR / C3_STATE_DIR / "c3_move.json"
     if trace_path.is_file():
@@ -3527,11 +3652,7 @@ def selftest_c3():
         and cps.get("walk_distance_10_ticks", {}).get("pass") is False,
         "failed=%s golden=%s" % (failed_assertions, r.get("golden"))))
     # 2. actor not drawn: state/trace valid, targeted image check fails
-    os.environ["OPENMT2_E07_MUTATE"] = "draw"
-    try:
-        r = run_c3("c3_move", candidate=True)
-    finally:
-        del os.environ["OPENMT2_E07_MUTATE"]
+    r = run_c3("c3_move", candidate=True, mutate="draw")
     img = dict((c["name"], c) for c in r.get("image_checks", []))
     checks.append((
         "c3 suppressed actor draw: trace valid, image assertion fails",
@@ -3546,11 +3667,7 @@ def selftest_c3():
            (r.get("trace") or {}).get("valid"), len(r.get("captures", [])),
            r.get("problems", [])[:2])))
     # 3. frozen pose: state/trace valid, the pose-difference check fails
-    os.environ["OPENMT2_E07_MUTATE"] = "pose"
-    try:
-        r = run_c3("c3_anim", candidate=True)
-    finally:
-        del os.environ["OPENMT2_E07_MUTATE"]
+    r = run_c3("c3_anim", candidate=True, mutate="pose")
     checks.append((
         "c3 frozen pose: trace valid, pose landmark check fails",
         r["exit_code"] == 0
@@ -3643,20 +3760,12 @@ def selftest_accept_refusals():
     before = digest()
     GOLDEN_DIR = tmpdir
     try:
-        os.environ["OPENMT2_TESTROOM_BREAK"] = "1"
-        try:
-            r = run_scenario("ui_2d", accept=True)
-        finally:
-            del os.environ["OPENMT2_TESTROOM_BREAK"]
+        r = run_scenario("ui_2d", accept=True, break_=True)
         checks.append(("accept refuses valid PNG + callback failure",
                        str(r.get("golden", "")).startswith("refused")
                        and r.get("screenshot") is not None and digest() == before))
 
-        os.environ["OPENMT2_TESTROOM_MUTATE"] = "1"
-        try:
-            r = run_scenario("ui_2d", accept=True)
-        finally:
-            del os.environ["OPENMT2_TESTROOM_MUTATE"]
+        r = run_scenario("ui_2d", accept=True, mutate=True)
         checks.append(("accept refuses failed assertions",
                        str(r.get("golden", "")).startswith("refused")
                        and r.get("screenshot") is not None and digest() == before))
@@ -3756,34 +3865,29 @@ def selftest_postrun_validation():
 NATIVE_PAIR = ("c3_native_map", "c3_native_map_open")
 
 
-def selftest_native_probe():
-    """S3c real-client probe: N-06 getter bounds and the B-02 alias stub.
+def spawn_native_probe_child(label, controls, timeout=None):
+    """Run ./openmt2 in RUN_DIR with ONLY the explicit controls (N-08).
 
-    Runs the native probe scene (`OPENMT2_E07_MODE=native-probe`) with the
-    real client: chr.GetBonePosition must return None (no assert, no crash)
-    before any deform, for a large/negative model index and for an unknown
-    bone, a valid pose after UpdateGame+Deform, and the shared adapter must
-    keep the logical "up" action held while Up is down after W is released."""
-    checks = []
-    log = RUN_DIR / "logs" / "native-probe.log"
-    env = dict(os.environ)
-    for flag in ("OPENMT2_TESTROOM_MUTATE", "OPENMT2_TESTROOM_BREAK",
-                 "OPENMT2_TESTROOM_FIXED_STEP", "OPENMT2_E07_MUTATE",
-                 "OPENMT2_E07_BREAK"):
-        env.pop(flag, None)
-    env.update({
+    Returns (returncode, timed_out, log_text, leaked) where `leaked` is True
+    when the child's process group still exists after the wait (a leaked
+    grandchild).  Never inherits fixed-step/mutate/fault controls from the
+    parent environment: every control is passed explicitly here.
+    """
+    log = RUN_DIR / "logs" / label
+    full = {
         "LD_LIBRARY_PATH": str(RUN_DIR / "runtime"),
         "OPENMT2_TESTROOM": "1",
         "OPENMT2_PYTHON_STDLIB": str(LIB_REAL),
         "OPENMT2_TESTROOM_RUN_DIR": str(RUN_DIR),
-        "OPENMT2_E07_MODE": "native-probe",
-    })
+    }
+    full.update(controls or {})
+    env = child_env(full)
     timed_out = False
     with open(log, "wb") as out:
         proc = subprocess.Popen(["./openmt2"], cwd=str(RUN_DIR), env=env, stdout=out,
                                 stderr=out, start_new_session=True)
         try:
-            proc.wait(timeout=TIMEOUT)
+            proc.wait(timeout=timeout or TIMEOUT)
         except subprocess.TimeoutExpired:
             timed_out = True
             try:
@@ -3791,146 +3895,945 @@ def selftest_native_probe():
             except ProcessLookupError:
                 pass
             proc.wait()
-    text = log.read_text(errors="replace")
+    leaked = False
+    try:
+        os.killpg(proc.pid, 0)
+        leaked = True
+    except OSError:
+        leaked = False
+    if leaked:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    return proc.returncode, timed_out, log.read_text(errors="replace"), leaked
+
+
+def selftest_native_probe():
+    """Real-client probe: N-06 getter contract and the B-02 alias stub.
+
+    chr.GetBonePosition: pre-deform returns the engine's initialized (0,0,0)
+    pose (not None); 99, -1, unknown bone, 2**31, 2**32 and -2**32 return None
+    (2**32 must NOT alias model 0 after Deform); float/None/string/bool and
+    missing arguments raise TypeError with no pending exception left behind;
+    a valid call after the TypeErrors still works; the actor is torn down by
+    the guard (created=1 deleted=1 has_after=0); the shared adapter keeps the
+    logical "up" action held while Up is down after W is released.
+    """
+    checks = []
+    rc, timed_out, text, leaked = spawn_native_probe_child(
+        "native-probe.log", {"OPENMT2_E07_MODE": "native-probe"})
     lines = [l for l in text.splitlines() if l.startswith("NATIVE probe ")]
     ok_line = lines[-1] if lines else ""
-    want = ("large_model=None", "negative_model=None",
-            "missing_bone=None", "alias_ok=1", "ok=1")
-    passed = (not timed_out and proc.returncode == 0 and bool(ok_line)
-              and all(w in ok_line for w in want))
+    want = ("before_deform=(0.0, 0.0, 0.0)", "large_model=None",
+            "negative_model=None", "missing_bone=None",
+            "alias_2p32_pre=None", "alias_2p32_post=None", "alias_neg_post=None",
+            "int_max_plus=None", "alias_ok=1", "types_ok=1", "teardown_ok=1",
+            "ok=1")
+    teardown = "NATIVE teardown created=1 deleted=1 has_after=0" in text
+    passed = (not timed_out and rc == 0 and not leaked and teardown
+              and bool(ok_line) and all(w in ok_line for w in want))
     if not passed:
-        print("native probe detail: rc=%s timed_out=%s line=%s"
-              % (proc.returncode, timed_out, ok_line or text[-200:]))
-    checks.append(("native probe: N-06 getter bounds + adapter alias stub pass",
+        print("native probe detail: rc=%s timed_out=%s leaked=%s teardown=%s line=%s"
+              % (rc, timed_out, leaked, teardown, ok_line or text[-300:]))
+    checks.append(("native probe: N-06 getter contract, alias stub, teardown",
                    passed))
     return checks
 
 
-def promote_native_goldens(results, golden_dir, manifest_path=None):
-    """N-07: promote staged native goldens as one validated, atomic batch.
+def selftest_native_teardown():
+    """B-02: a failure injected right after CreateInstance or SelectInstance
+    must still delete the actor exactly once, on every entry path (replay,
+    live, probe), and leave no child process behind."""
+    checks = []
+    cases = [
+        ("replay-after-select", {"OPENMT2_E07_MODE": "native",
+                                 "OPENMT2_E07_SEQUENCE": "c3_native_move.json",
+                                 "OPENMT2_E07_FAIL_AFTER_CREATE": "after_select"}),
+        ("replay-after-create", {"OPENMT2_E07_MODE": "native",
+                                 "OPENMT2_E07_SEQUENCE": "c3_native_move.json",
+                                 "OPENMT2_E07_FAIL_AFTER_CREATE": "after_create"}),
+        ("live-after-select", {"OPENMT2_E07_MODE": "native-interactive",
+                               "OPENMT2_E07_FAIL_AFTER_CREATE": "after_select"}),
+        ("probe-after-select", {"OPENMT2_E07_MODE": "native-probe",
+                                "OPENMT2_E07_FAIL_AFTER_CREATE": "after_select"}),
+    ]
+    for label, controls in cases:
+        rc, timed_out, text, leaked = spawn_native_probe_child(
+            "teardown-%s.log" % label, controls)
+        record = "NATIVE teardown created=1 deleted=1 has_after=0" in text
+        injected = "injected failure right after" in text
+        passed = (not timed_out and rc not in (0, None) and record
+                  and injected and not leaked)
+        if not passed:
+            print("teardown %s detail: rc=%s timed_out=%s leaked=%s record=%s injected=%s"
+                  % (label, rc, timed_out, leaked, record, injected))
+        checks.append(("native teardown %s: actor deleted once, no leak" % label,
+                       passed))
+    return checks
 
-    Rules (all fail closed, nonzero with no partially promoted state):
-      * every scenario gate and the aggregate (wall pair) gate must pass;
-      * any native promotion requires the full wall pair staged and green, so
-        a single-map accept can never bypass the pair review;
-      * the WHOLE set is validated before any write: every candidate exists,
-        is a readable 1024x768 PNG and its sha256 matches the staging manifest;
-      * candidates are copied to temp names, then renamed into place; on any
-        copy/rename error the earlier targets are removed and the previous
-        goldens restored;
-      * the promoted manifest (sha256/size per golden) is written for review
-        (default <run_dir>/golden-promotion-manifest.json), never into the
-        golden directory itself.
-    Returns True when nothing needed promoting or the batch was written.
-    """
-    for r in results:
-        if r.get("kind") == "native" and r.get("golden") == "staged":
-            r.setdefault("golden", "staged")
-    staged = [r for r in results
-              if r.get("kind") == "native" and r.get("golden") == "staged"]
-    if not staged:
-        return True
-    problems = []
-    if not all(r.get("ok") for r in results):
-        problems.append("aggregate/scenario gates failed")
-    by_name = {r.get("scenario"): r for r in results if r.get("kind") == "native"}
-    missing_pair = [n for n in NATIVE_PAIR
-                    if n not in by_name or by_name[n].get("golden") != "staged"
-                    or by_name[n].get("ok") is not True]
-    if missing_pair:
-        problems.append("native promotion requires the full wall pair "
-                        "(unstaged or not green: %s)" % ", ".join(missing_pair))
-    plans = []
-    if not problems:
-        from PIL import Image
-        for r in staged:
-            cand = r.get("golden_candidate")
-            path = Path(cand) if cand else None
-            if path is None or not path.is_file():
-                problems.append("%s: staged candidate missing (%r)"
-                                % (r.get("scenario"), cand))
-                continue
-            try:
-                im = Image.open(path)
-                im.load()
-                if list(im.size) != NATIVE_FRAME_SIZE:
-                    problems.append("%s: candidate is %r, not %r"
-                                    % (r.get("scenario"), list(im.size),
-                                       NATIVE_FRAME_SIZE))
-            except Exception as exc:
-                problems.append("%s: candidate is not a readable PNG (%s)"
-                                % (r.get("scenario"), exc.__class__.__name__))
-                continue
-            sha = hashlib.sha256(path.read_bytes()).hexdigest()
-            recorded = (r.get("golden_manifest") or {}).get("sha256")
-            if recorded is not None and recorded != sha:
-                problems.append("%s: candidate sha256 changed since staging"
-                                % r.get("scenario"))
-                continue
-            plans.append((r, path, sha))
-    if problems:
-        detail = "; ".join(problems[:3])
-        for r in staged:
-            r["golden"] = ("refused: %s; candidate kept at %s"
-                           % (detail, r.get("golden_candidate")))
-        return False
-    golden_dir.mkdir(parents=True, exist_ok=True)
-    backups = {}
-    temps = []
-    written = []
+
+def selftest_native_render_fault():
+    """B-03 run-time negative: the real client with an injected render fault
+    (an omitted draw at tick 2, a duplicate draw at tick 13) must FAIL the
+    fresh gate, both on the trace and on the scene's own assertion."""
+    global RUN_DIR
+    checks = []
+    saved = RUN_DIR
+    scratch = saved / "selftest-native-render-fault"
+    if scratch.exists():
+        shutil.rmtree(scratch)
+    (scratch / "logs").mkdir(parents=True)
+    (scratch / "frames").mkdir(exist_ok=True)
+    (scratch / CAPTURE_DIR).mkdir(exist_ok=True)
+    for link, target in (("openmt2", BUILD), ("pack", PACK),
+                         ("runtime", RUNTIME), ("lib", LIB_REAL)):
+        (scratch / link).symlink_to(target)
+    RUN_DIR = scratch
     try:
-        for r, path, sha in plans:
-            target = golden_dir / (r["scenario"] + ".png")
-            if target.exists() or target.is_symlink():
-                backup = golden_dir / (r["scenario"] + ".png.prev-s3c")
-                shutil.copyfile(target, backup)
-                backups[target] = backup
-            temp = golden_dir / (r["scenario"] + ".png.new-s3c")
-            shutil.copyfile(path, temp)
-            temps.append((r, temp, target, sha))
-        manifest = {}
-        for r, temp, target, sha in temps:
-            os.replace(temp, target)
-            written.append(target)
-            manifest[r["scenario"]] = {"sha256": sha,
-                                       "bytes": target.stat().st_size}
-        for backup in backups.values():
-            backup.unlink()
-        if manifest_path is None:
-            manifest_path = RUN_DIR / "golden-promotion-manifest.json"
-        Path(manifest_path).write_text(
-            json.dumps({"promoted": manifest}, indent=1, sort_keys=True))
-        for r in staged:
-            r["golden"] = "written"
-        return True
+        for fault, bad_tick, want_renders in (("omit:2", 2, 0),
+                                              ("dup:13", 13, 2)):
+            res = run_native("c3_native_move", render_fault=fault)
+            trace_problems = (res.get("trace") or {}).get("problems") or []
+            failed_checks = [c["name"] for c in res.get("checks", [])
+                             if not c.get("pass")]
+            trace_doc = None
+            tpath = scratch / C3_STATE_DIR / "c3_native_move.json"
+            if tpath.is_file():
+                trace_doc = json.loads(tpath.read_text())
+            row = None
+            if isinstance(trace_doc, dict) and len(trace_doc.get("ticks", [])) > bad_tick:
+                row = trace_doc["ticks"][bad_tick].get("renders")
+            scene_failed = []
+            if isinstance(trace_doc, dict):
+                scene_failed = (trace_doc.get("exit") or {}).get("failed") or []
+            log_path = scratch / "logs" / "c3_native_move.log"
+            log_text = log_path.read_text(errors="replace") if log_path.is_file() else ""
+            passed = (res.get("ok") is False
+                      and (res.get("trace") or {}).get("valid") is False
+                      and any("render ownership" in p for p in trace_problems)
+                      and "render_ownership_per_tick" in failed_checks
+                      and row == want_renders
+                      and "render_ownership" in scene_failed
+                      and "NATIVE teardown created=1 deleted=1 has_after=0" in log_text)
+            if not passed:
+                print("render fault %s detail: ok=%s valid=%s row=%r failed=%s scene=%s"
+                      % (fault, res.get("ok"), (res.get("trace") or {}).get("valid"),
+                         row, failed_checks[:6], scene_failed))
+            checks.append(("native render fault %s: fresh gate fails tick %d"
+                           % (fault, bad_tick), passed))
+    finally:
+        RUN_DIR = saved
+    return checks
+
+
+def selftest_legacy_env_scoping():
+    """N-08: parent-exported native controls never reach a legacy E06/E07
+    child; only explicit arguments are passed to a negative."""
+    global RUN_DIR
+    checks = []
+    poisoned = {"OPENMT2_TESTROOM_FIXED_STEP": "1",
+                "OPENMT2_TESTROOM_MUTATE": "1",
+                "OPENMT2_TESTROOM_BREAK": "1",
+                "OPENMT2_E07_MUTATE": "draw",
+                "OPENMT2_E07_BREAK": "1",
+                "OPENMT2_E07_FAIL_AFTER_CREATE": "after_select",
+                "OPENMT2_TESTROOM_RENDER_FAULT": "omit:1"}
+    saved_env = dict((k, os.environ.get(k)) for k in poisoned)
+    saved_run = RUN_DIR
+    try:
+        os.environ.update(poisoned)
+        env = child_env({"OPENMT2_E07_MODE": "replay"})
+        env_explicit = child_env({"OPENMT2_TESTROOM_MUTATE": "1"})
+        stripped = all(k not in env for k in poisoned)
+        explicit = (env_explicit.get("OPENMT2_TESTROOM_MUTATE") == "1"
+                    and "OPENMT2_TESTROOM_FIXED_STEP" not in env_explicit
+                    and "OPENMT2_E07_MUTATE" not in env_explicit)
+        checks.append(("legacy env: parent native controls stripped, explicit kept",
+                       stripped and explicit))
+        # real child: fake client dumps the env it received
+        scratch = saved_run / "selftest-legacy-env"
+        if scratch.exists():
+            shutil.rmtree(scratch)
+        (scratch / CAPTURE_DIR).mkdir(parents=True)
+        (scratch / "logs").mkdir()
+        (scratch / "frames").mkdir()
+        (scratch / "runtime").symlink_to(RUNTIME)
+        fake = scratch / "openmt2"
+        fake.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "keys = ['OPENMT2_TESTROOM_FIXED_STEP', 'OPENMT2_TESTROOM_MUTATE',\n"
+            "        'OPENMT2_TESTROOM_BREAK', 'OPENMT2_E07_MUTATE',\n"
+            "        'OPENMT2_E07_BREAK', 'OPENMT2_E07_MODE',\n"
+            "        'OPENMT2_E07_SEQUENCE', 'OPENMT2_TESTROOM_RENDER_FAULT',\n"
+            "        'OPENMT2_E07_FAIL_AFTER_CREATE', 'OPENMT2_TESTROOM_SCENARIO']\n"
+            "with open(os.path.join(os.getcwd(), 'child-env.json'), 'w') as fh:\n"
+            "    json.dump({k: os.environ.get(k) for k in keys}, fh, sort_keys=True)\n"
+            "sys.exit(0)\n")
+        fake.chmod(0o755)
+        RUN_DIR = scratch
+        run_scenario("ui_2d")
+        legacy_e06 = json.loads((scratch / "child-env.json").read_text())
+        run_c3("c3_move")
+        legacy_c3 = json.loads((scratch / "child-env.json").read_text())
+        bad_e06 = [k for k in ("OPENMT2_TESTROOM_FIXED_STEP",
+                               "OPENMT2_TESTROOM_MUTATE",
+                               "OPENMT2_TESTROOM_BREAK",
+                               "OPENMT2_E07_MUTATE", "OPENMT2_E07_BREAK",
+                               "OPENMT2_TESTROOM_RENDER_FAULT",
+                               "OPENMT2_E07_FAIL_AFTER_CREATE")
+                   if legacy_e06.get(k) is not None]
+        bad_c3 = [k for k in ("OPENMT2_TESTROOM_FIXED_STEP",
+                              "OPENMT2_TESTROOM_MUTATE",
+                              "OPENMT2_TESTROOM_BREAK",
+                              "OPENMT2_E07_MUTATE", "OPENMT2_E07_BREAK",
+                              "OPENMT2_TESTROOM_RENDER_FAULT",
+                              "OPENMT2_E07_FAIL_AFTER_CREATE")
+                  if legacy_c3.get(k) is not None]
+        checks.append(("legacy E06 child ignores parent fixed-step/mutate/break",
+                       not bad_e06
+                       and legacy_e06.get("OPENMT2_TESTROOM_SCENARIO") == "ui_2d"))
+        checks.append(("legacy E07 replay child ignores parent fixed-step/mutate",
+                       not bad_c3 and legacy_c3.get("OPENMT2_E07_MODE") == "replay"
+                       and legacy_c3.get("OPENMT2_E07_SEQUENCE") == "c3_move.json"))
+        # intentional legacy negative: the control is passed explicitly
+        run_c3("c3_move", mutate="draw")
+        explicit_c3 = json.loads((scratch / "child-env.json").read_text())
+        RUN_DIR = saved_run
+        checks.append(("legacy negative passes its control explicitly only",
+                       explicit_c3.get("OPENMT2_E07_MUTATE") == "draw"
+                       and explicit_c3.get("OPENMT2_TESTROOM_FIXED_STEP") is None
+                       and explicit_c3.get("OPENMT2_TESTROOM_MUTATE") is None))
+    finally:
+        RUN_DIR = saved_run
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    return checks
+
+
+def selftest_native_promotion():
+    """N-07: stage-only accept, approval boundary, staged-byte verification,
+    serialized recoverable publication and rollback-failure reporting."""
+    import tempfile
+    from PIL import Image as _Image
+    checks = []
+    tmp = Path(tempfile.mkdtemp(prefix="selftest-native-promote-"))
+    try:
+        stage = tmp / "stage"
+        stage.mkdir()
+        colors = {"c3_native_move": (255, 0, 0), "c3_native_map": (0, 255, 0),
+                  "c3_native_map_open": (0, 0, 255)}
+        for name, color in colors.items():
+            _Image.new("RGB", tuple(NATIVE_FRAME_SIZE), color).save(stage / (name + ".png"))
+
+        def staged_results(ok=True, drop=None):
+            out = []
+            for name in sorted(colors):
+                if drop and name in drop:
+                    continue
+                path = stage / (name + ".png")
+                raw = path.read_bytes()
+                out.append({"scenario": name, "kind": "native", "ok": ok,
+                            "golden": "staged",
+                            "golden_candidate": str(path),
+                            "golden_manifest": {
+                                "scenario": name, "candidate": path.name,
+                                "sha256": hashlib.sha256(raw).hexdigest(),
+                                "bytes": len(raw),
+                                "golden_capture": "idle"}})
+            return out
+
+        def fresh_goldens(label, color=(64, 64, 64)):
+            gdir = tmp / ("goldens-" + label)
+            gdir.mkdir()
+            for name in sorted(colors):
+                _Image.new("RGB", tuple(NATIVE_FRAME_SIZE), color).save(gdir / (name + ".png"))
+            return gdir
+
+        def gsha(gdir):
+            return dict((n, hashlib.sha256((gdir / (n + ".png")).read_bytes()).hexdigest())
+                        for n in sorted(colors))
+
+        # --- stage manifest: unique names, pair required, staged bytes verified
+        results = staged_results()
+        mpath, msha = write_native_stage_manifest(results, stage)
+        manifest = json.loads(mpath.read_text())
+        checks.append(("stage manifest: unique set + sha written",
+                       msha == hashlib.sha256(mpath.read_bytes()).hexdigest()
+                       and sorted(manifest["candidates"]) == sorted(colors)))
+        dup = staged_results()
+        dup.append(dict(dup[0]))
+        try:
+            write_native_stage_manifest(dup, stage / "cand-dup")
+            dup_ok = False
+        except ValueError as exc:
+            dup_ok = "duplicate" in str(exc)
+        checks.append(("stage manifest: duplicate scenario name refused", dup_ok))
+        try:
+            write_native_stage_manifest(staged_results(drop=("c3_native_map_open",)),
+                                        stage / "cand-pair")
+            pair_ok = False
+        except ValueError as exc:
+            pair_ok = "wall pair" in str(exc)
+        checks.append(("stage manifest: single-map set refused (pair required)", pair_ok))
+        # staged candidate bytes changed after staging are refused at stage time
+        tampered = stage / "tamper-stage"
+        tampered.mkdir()
+        for name in colors:
+            shutil.copyfile(stage / (name + ".png"), tampered / (name + ".png"))
+        bad_results = staged_results()
+        for r in bad_results:
+            r["golden_candidate"] = str(tampered / (r["scenario"] + ".png"))
+        (tampered / "c3_native_map.png").write_bytes(b"not a png")
+        try:
+            write_native_stage_manifest(bad_results, tampered)
+            stage_bytes_ok = False
+        except ValueError:
+            stage_bytes_ok = True
+        checks.append(("stage manifest: changed staged bytes refused at stage time",
+                       stage_bytes_ok))
+
+        # --- approval boundary and staged-byte verification at promote time
+        gdir = fresh_goldens("approve")
+        before = gsha(gdir)
+        ok, out = promote_native_goldens(mpath, gdir, "0" * 64)
+        checks.append(("promote: wrong approval digest refused, goldens intact",
+                       ok is False and "not approved" in out.get("reason", "")
+                       and gsha(gdir) == before))
+        # duplicate scenario keys in a manifest JSON refused (strict JSON)
+        raw = mpath.read_text()
+        dup_json = tmp / "dup-manifest.json"
+        dup_json.write_text(raw.replace('"c3_native_map": {',
+                                        '"c3_native_move": {"candidate": "c3_native_move.png",'
+                                        ' "sha256": "0", "bytes": 0}, "c3_native_map": {'))
+        ok, out = promote_native_goldens(dup_json, gdir,
+                                         hashlib.sha256(dup_json.read_bytes()).hexdigest())
+        checks.append(("promote: duplicate scenario key in manifest refused",
+                       ok is False and "duplicate key" in out.get("reason", "")))
+        # staged bytes changed after the manifest was approved
+        cand_stage = mpath.parent
+        saved = (cand_stage / "c3_native_move.png").read_bytes()
+        (cand_stage / "c3_native_move.png").write_bytes(saved + b"junk")
+        ok, out = promote_native_goldens(mpath, gdir, msha)
+        (cand_stage / "c3_native_move.png").write_bytes(saved)
+        checks.append(("promote: changed staged bytes refused, goldens intact",
+                       ok is False and "staged bytes do not match" in out.get("reason", "")
+                       and gsha(gdir) == before))
+        # staged candidate that is not a 1024x768 PNG but matches the manifest
+        bad_manifest = tmp / "badfmt" / "manifest.json"
+        bad_doc = json.loads(raw)
+        bad_dir = tmp / "badfmt"
+        bad_dir.mkdir()
+        for name in colors:
+            shutil.copyfile(stage / (name + ".png"), bad_dir / (name + ".png"))
+        (bad_dir / "c3_native_map.png").write_bytes(b"plain text, not a png")
+        bad_doc["candidates"]["c3_native_map"]["sha256"] = hashlib.sha256(
+            b"plain text, not a png").hexdigest()
+        bad_doc["candidates"]["c3_native_map"]["bytes"] = len(b"plain text, not a png")
+        bad_manifest.write_text(json.dumps(bad_doc, indent=1, sort_keys=True))
+        ok, out = promote_native_goldens(bad_manifest, gdir,
+                                         hashlib.sha256(bad_manifest.read_bytes()).hexdigest())
+        checks.append(("promote: staged non-PNG candidate refused (bytes read + decoded)",
+                       ok is False and "not a readable" in out.get("reason", "")
+                       and gsha(gdir) == before))
+
+        # --- happy path from an approved manifest
+        ok, out = promote_native_goldens(mpath, gdir, msha)
+        after = gsha(gdir)
+        pdir_clean = (not (gdir / NATIVE_PROMOTE_JOURNAL).exists()
+                      and not (gdir / NATIVE_PROMOTE_LOCK).exists()
+                      and not list(gdir.glob(".*.bak-*"))
+                      and not list(gdir.glob(".*.new-*")))
+        pman = gdir / NATIVE_PROMOTE_MANIFEST
+        checks.append(("promote: approved manifest publishes the whole set + manifest",
+                       ok is True and after != before
+                       and all(after[n] == manifest["candidates"][n]["sha256"] for n in colors)
+                       and pman.is_file() and pdir_clean))
+
+        # lock already held: a concurrent promotion is refused
+        gdir_l = fresh_goldens("lock")
+        (gdir_l / NATIVE_PROMOTE_LOCK).write_text("busy")
+        ok, out = promote_native_goldens(mpath, gdir_l, msha)
+        checks.append(("promote: concurrent promotion refused by the lock",
+                       ok is False and "in progress" in out.get("reason", "")
+                       and gsha(gdir_l) == gsha(gdir_l)))
+
+        # --- crash before the durable manifest: backups still exist -> rollback
+        for label, fault_step in (("crash-after-journal", "after_journal"),
+                                  ("crash-after-backup", "after_backup"),
+                                  ("crash-after-first-replace",
+                                   "after_replace:c3_native_map"),
+                                  ("crash-before-manifest", "before_manifest")):
+            gdir_c = fresh_goldens(label)
+            prior = gsha(gdir_c)
+
+            def boom(step, target_step=fault_step):
+                if step == target_step:
+                    raise PromotionInterrupted(step)
+
+            ok, out = promote_native_goldens(mpath, gdir_c, msha, fault=boom)
+            checks.append(("promote %s: rolled back, previous goldens restored"
+                           % label,
+                           ok is False and out.get("recovery") == "rolled_back"
+                           and gsha(gdir_c) == prior
+                           and not (gdir_c / NATIVE_PROMOTE_JOURNAL).exists()
+                           and not (gdir_c / NATIVE_PROMOTE_LOCK).exists()
+                           and not list(gdir_c.glob(".*.bak-*"))))
+
+        # --- crash after the durable manifest: publication is committed
+        gdir_m = fresh_goldens("crash-after-manifest")
+        def boom_after_manifest(step):
+            if step == "after_manifest":
+                raise PromotionInterrupted(step)
+        ok, out = promote_native_goldens(mpath, gdir_m, msha,
+                                         fault=boom_after_manifest)
+        checks.append(("promote crash-after-manifest: durable commit, cleanup finished",
+                       ok is True and out.get("committed_after_crash") is True
+                       and all(gsha(gdir_m)[n] == manifest["candidates"][n]["sha256"]
+                               for n in colors)
+                       and not (gdir_m / NATIVE_PROMOTE_JOURNAL).exists()
+                       and not list(gdir_m.glob(".*.bak-*"))))
+
+        # --- rollback failure: a backup disappears before recovery
+        gdir_r = fresh_goldens("rollback-fail")
+        prior_r = gsha(gdir_r)
+        def boom_and_drop_backup(step):
+            if step == "after_replace:c3_native_map":
+                for p in gdir_r.glob(".c3_native_map.png.bak-*"):
+                    p.unlink()
+                raise PromotionInterrupted(step)
+        ok, out = promote_native_goldens(mpath, gdir_r, msha,
+                                         fault=boom_and_drop_backup)
+        if not (ok is False and out.get("rollback_failed") is True
+                and out.get("recovery") == "rollback_failed"):
+            print("rollback-fail detail: ok=%s out=%s" % (ok, json.dumps(out)[:400]))
+        checks.append(("promote rollback failure: reported, journal kept, not restored",
+                       ok is False and out.get("rollback_failed") is True
+                       and out.get("recovery") == "rollback_failed"
+                       and (gdir_r / NATIVE_PROMOTE_JOURNAL).is_file()
+                       and gsha(gdir_r) != prior_r
+                       and detail_mentions(out.get("detail"), "c3_native_map")))
+        # and a later promote refuses until the journal is resolved
+        ok2, out2 = promote_native_goldens(mpath, gdir_r, msha)
+        checks.append(("promote: unresolved rollback failure blocks the next promotion",
+                       ok2 is False and "manual recovery" in out2.get("reason", "")))
+
+        # --- direct recovery of a hand-built interrupted state (no manifest)
+        gdir_d = fresh_goldens("direct-recover")
+        prior_d = gsha(gdir_d)
+        jid = "deadbeef00000001"
+        entries = []
+        for name in sorted(colors):
+            new_sha = manifest["candidates"][name]["sha256"]
+            bak = ".%s.png.bak-x" % name
+            shutil.copyfile(gdir_d / (name + ".png"), gdir_d / bak)
+            entries.append({"scenario": name, "target": name + ".png",
+                            "temp": ".%s.png.new-x" % name, "backup": bak,
+                            "had_previous": True, "previous_sha256": prior_d[name],
+                            "sha256": new_sha,
+                            "bytes": manifest["candidates"][name]["bytes"]})
+        (gdir_d / ".c3_native_move.png.new-x").write_bytes(b"leftover")
+        (gdir_d / "c3_native_map.png").write_bytes(
+            (stage / "c3_native_map.png").read_bytes())
+        (gdir_d / NATIVE_PROMOTE_JOURNAL).write_text(json.dumps(
+            {"schema": "e06-native-golden-journal-1", "id": jid,
+             "entries": entries}))
+        state, detail = recover_native_promotion(gdir_d)
+        checks.append(("recover: journal without durable manifest rolls back",
+                       state == "rolled_back" and gsha(gdir_d) == prior_d
+                       and not (gdir_d / NATIVE_PROMOTE_JOURNAL).exists()
+                       and not list(gdir_d.glob(".*.bak-*"))))
+        # direct recovery: journal WITH a matching durable manifest commits
+        gdir_k = fresh_goldens("direct-commit")
+        jid = "deadbeef00000002"
+        entries = []
+        for name in sorted(colors):
+            new_sha = manifest["candidates"][name]["sha256"]
+            bak = ".%s.png.bak-y" % name
+            shutil.copyfile(gdir_k / (name + ".png"), gdir_k / bak)
+            shutil.copyfile(stage / (name + ".png"), gdir_k / (name + ".png"))
+            entries.append({"scenario": name, "target": name + ".png",
+                            "temp": ".%s.png.new-y" % name, "backup": bak,
+                            "had_previous": True, "previous_sha256": None,
+                            "sha256": new_sha,
+                            "bytes": manifest["candidates"][name]["bytes"]})
+        (gdir_k / NATIVE_PROMOTE_JOURNAL).write_text(json.dumps(
+            {"schema": "e06-native-golden-journal-1", "id": jid,
+             "entries": entries}))
+        (gdir_k / NATIVE_PROMOTE_MANIFEST).write_text(json.dumps(
+            {"schema": "e06-native-golden-promotion-1", "journal_id": jid,
+             "promoted": dict((n, {"sha256": manifest["candidates"][n]["sha256"],
+                                   "bytes": manifest["candidates"][n]["bytes"]})
+                              for n in colors)}))
+        state, detail = recover_native_promotion(gdir_k)
+        checks.append(("recover: durable manifest commits and cleans up",
+                       state == "committed"
+                       and all(gsha(gdir_k)[n] == manifest["candidates"][n]["sha256"]
+                               for n in colors)
+                       and not (gdir_k / NATIVE_PROMOTE_JOURNAL).exists()
+                       and not list(gdir_k.glob(".*.bak-*"))))
+        # stale lock without a journal is cleared (nothing was touched)
+        gdir_s = fresh_goldens("stale-lock")
+        (gdir_s / NATIVE_PROMOTE_LOCK).write_text("stale")
+        state, detail = recover_native_promotion(gdir_s)
+        checks.append(("recover: stale lock without journal is cleared",
+                       state == "clean" and not (gdir_s / NATIVE_PROMOTE_LOCK).exists()))
+    finally:
+        shutil.rmtree(str(tmp), ignore_errors=True)
+    return checks
+
+
+def detail_mentions(detail, needle):
+    if isinstance(detail, dict):
+        return needle in json.dumps(detail)
+    return False
+
+
+# ---------------------------------------------------------------------------
+# N-07: native golden staging, review boundary and recoverable publication.
+#
+# accept (native) is STAGE-ONLY: it writes the validated candidates plus a
+# stage manifest under <run_dir>/golden-candidates and never touches the
+# golden directory.  The operator reviews the staged PNGs/diff, then promotes
+# explicitly:
+#     python3 e06_testroom.py promote <stage-manifest.json> --approved <sha256>
+# where <sha256> is the digest of the manifest file the reviewer approved.
+# Promotion re-reads the STAGED bytes: sha256, size and PNG format/1024x768
+# are verified from the file content, not from metadata; scenario names must
+# be unique and the full wall pair must be present.
+#
+# Publication is serialized by a lock file and journaled:
+#   1. verify staged bytes/format for the whole set;
+#   2. take golden_dir/.promote.lock (O_EXCL, refuses a concurrent promotion);
+#   3. write golden_dir/.promote-journal.json (fsync, atomic rename) naming
+#      the new sha256/size, the temp and backup names and the previous digest;
+#   4. copy previous goldens to backups, copy candidates to temp files
+#      (fsync each);
+#   5. os.replace(temp, target) one file at a time;
+#   6. write golden_dir/promotion-manifest.json (fsync + atomic rename + dir
+#      fsync) - the durable commit record;
+#   7. ONLY THEN delete the backups, the journal and the lock.
+# A crash between 3 and 6 is recovered by rollback (backups -> targets); a
+# crash after the durable manifest is recovered by completing the cleanup.
+# recover_native_promotion() runs at the start of promote: a crash left with
+# missing backups or mismatching targets is reported as rollback_failed with
+# the journal kept and the unresolved entries listed; it never pretends the
+# previous goldens were restored.
+# Per-file os.replace is atomic for one file but not across files; the
+# journal + durable manifest make the multi-file publication recoverable, and
+# a promotion in progress or needing recovery refuses to start another.
+# ---------------------------------------------------------------------------
+NATIVE_STAGE_SCHEMA = "e06-native-golden-stage-1"
+NATIVE_PROMOTE_LOCK = ".promote.lock"
+NATIVE_PROMOTE_JOURNAL = ".promote-journal.json"
+NATIVE_PROMOTE_MANIFEST = "promotion-manifest.json"
+
+
+class PromotionInterrupted(Exception):
+    """Simulated crash raised by a fault hook in the promotion selftests."""
+
+
+def _fsync_dir(path):
+    try:
+        fd = os.open(str(path), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _write_durable(path, data):
+    """Atomic durable write: temp in the same dir, fsync, rename, fsync dir."""
+    tmp = Path(str(path) + ".tmp")
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    _fsync_dir(Path(path).parent)
+
+
+def _load_json_strict(raw):
+    """JSON load that refuses duplicate object keys (unique scenario names)."""
+    def hook(pairs):
+        seen = {}
+        for key, value in pairs:
+            if key in seen:
+                raise ValueError("duplicate key %r" % (key,))
+            seen[key] = value
+        return seen
+    return json.loads(raw, object_pairs_hook=hook)
+
+
+def write_native_stage_manifest(results, stage_dir):
+    """Build and verify the stage manifest for a set of native accept results.
+
+    Every staged candidate is re-read BY BYTES: sha256/size must match what
+    run_native recorded and the bytes must decode as a 1024x768 PNG.  Scenario
+    names must be unique and the full wall pair must be staged green.
+    Returns (manifest_path, manifest_sha256); raises ValueError on any problem.
+    """
+    import io
+    from PIL import Image
+    by_name = {}
+    for r in results:
+        if r.get("kind") != "native":
+            raise ValueError("non-native result in a native promotion set: %r"
+                             % (r.get("scenario"),))
+        name = r.get("scenario")
+        if name in by_name:
+            raise ValueError("duplicate native scenario name %r in the promotion set"
+                             % (name,))
+        by_name[name] = r
+    if not all(r.get("ok") for r in results):
+        raise ValueError("aggregate/scenario gates failed")
+    missing_pair = [n for n in NATIVE_PAIR
+                    if n not in by_name or by_name[n].get("golden") != "staged"]
+    if missing_pair:
+        raise ValueError("native promotion requires the full wall pair "
+                         "(unstaged or not green: %s)" % ", ".join(missing_pair))
+    candidates = {}
+    for name, r in sorted(by_name.items()):
+        if r.get("golden") != "staged":
+            raise ValueError("%s: not staged" % name)
+        cand = r.get("golden_candidate")
+        path = Path(cand) if cand else None
+        if path is None or not path.is_file():
+            raise ValueError("%s: staged candidate missing (%r)" % (name, cand))
+        if path.name != name + ".png":
+            raise ValueError("%s: staged candidate name %r" % (name, path.name))
+        raw = path.read_bytes()
+        sha = hashlib.sha256(raw).hexdigest()
+        recorded = r.get("golden_manifest") or {}
+        if recorded.get("sha256") != sha or recorded.get("bytes") != len(raw):
+            raise ValueError("%s: staged bytes do not match the staging record" % name)
+        try:
+            im = Image.open(io.BytesIO(raw))
+            im.load()
+            if im.format != "PNG" or list(im.size) != NATIVE_FRAME_SIZE:
+                raise ValueError("format/size %r %r" % (im.format, list(im.size)))
+        except Exception as exc:
+            raise ValueError("%s: staged candidate is not a readable %s PNG (%s)"
+                             % (name, NATIVE_FRAME_SIZE, exc.__class__.__name__))
+        candidates[name] = {"candidate": path.name, "sha256": sha,
+                            "bytes": len(raw),
+                            "golden_capture": r.get("golden_capture")}
+    doc = {"schema": NATIVE_STAGE_SCHEMA, "candidates": candidates}
+    stage_dir = Path(stage_dir)
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    path = stage_dir / "manifest.json"
+    raw = (json.dumps(doc, indent=1, sort_keys=True) + "\n").encode()
+    _write_durable(path, raw)
+    return path, hashlib.sha256(raw).hexdigest()
+
+
+def recover_native_promotion(golden_dir):
+    """Recover an interrupted native promotion; returns (state, detail).
+
+    state: "clean" (nothing to do), "committed" (a durable promotion manifest
+    covers the journal: cleanup finished), "rolled_back" (previous goldens
+    restored), "rollback_failed" (manual action needed: the journal and lock
+    are kept and detail lists the unresolved entries).
+    """
+    golden_dir = Path(golden_dir)
+    journal_path = golden_dir / NATIVE_PROMOTE_JOURNAL
+    lock_path = golden_dir / NATIVE_PROMOTE_LOCK
+    junk = [Path(str(p) + ".tmp") for p in (journal_path, golden_dir / NATIVE_PROMOTE_MANIFEST)]
+    if not journal_path.is_file():
+        if lock_path.exists():
+            # crash before the journal existed: no golden was touched yet
+            try:
+                lock_path.unlink()
+            except OSError:
+                pass
+            return "clean", {"cleared_stale_lock": True}
+        return "clean", {}
+    try:
+        journal = json.loads(journal_path.read_text())
+        entries = journal["entries"]
+        journal_id = journal["id"]
     except Exception as exc:
-        for target in written:
+        return "rollback_failed", {"error": "unreadable journal: %s" % exc,
+                                   "journal": str(journal_path)}
+    manifest_path = golden_dir / NATIVE_PROMOTE_MANIFEST
+    manifest = None
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text())
+        except Exception:
+            manifest = None
+    committed = False
+    if isinstance(manifest, dict) and manifest.get("journal_id") == journal_id:
+        promoted = manifest.get("promoted") or {}
+        committed = True
+        for entry in entries:
+            got = promoted.get(entry["scenario"])
+            target = golden_dir / entry["target"]
+            if not isinstance(got, dict) or got.get("sha256") != entry["sha256"]:
+                committed = False
+                break
             try:
-                if target.exists():
+                if hashlib.sha256(target.read_bytes()).hexdigest() != entry["sha256"]:
+                    committed = False
+                    break
+            except OSError:
+                committed = False
+                break
+
+    def cleanup():
+        for entry in entries:
+            for name in (entry.get("backup"), entry.get("temp")):
+                if not name:
+                    continue
+                p = golden_dir / name
+                try:
+                    if p.is_file() or p.is_symlink():
+                        p.unlink()
+                except OSError:
+                    pass
+        for p in [journal_path, lock_path] + junk:
+            try:
+                if p.exists() or p.is_symlink():
+                    p.unlink()
+            except OSError:
+                pass
+        _fsync_dir(golden_dir)
+
+    if committed:
+        cleanup()
+        return "committed", {"scenarios": sorted((manifest or {}).get("promoted", {}))}
+    # rollback: restore every previous golden from its backup
+    problems = []
+    for entry in entries:
+        target = golden_dir / entry["target"]
+        backup = golden_dir / entry["backup"] if entry.get("backup") else None
+        try:
+            if backup is not None and backup.is_file():
+                os.replace(backup, target)
+            elif entry.get("had_previous"):
+                prev = entry.get("previous_sha256")
+                try:
+                    cur = hashlib.sha256(target.read_bytes()).hexdigest()
+                except OSError:
+                    cur = None
+                if cur is not None and prev is not None and cur == prev:
+                    continue  # the target never left the previous state
+                problems.append("%s: backup %s is missing (target %s)"
+                                % (entry["scenario"], entry.get("backup"),
+                                   "missing" if cur is None else cur))
+                continue
+            else:
+                if target.is_file() and hashlib.sha256(
+                        target.read_bytes()).hexdigest() == entry["sha256"]:
                     target.unlink()
-            except OSError:
-                pass
-        for target, backup in backups.items():
-            try:
-                if backup.exists():
-                    os.replace(backup, target)
-            except OSError:
-                pass
-        for _r, temp, _target, _sha in temps:
-            try:
-                if temp.exists():
-                    temp.unlink()
-            except OSError:
-                pass
-        detail = "promotion failed (%s); previous goldens restored" % exc.__class__.__name__
-        for r in staged:
-            r["golden"] = ("refused: %s; candidate kept at %s"
-                           % (detail, r.get("golden_candidate")))
-        return False
+                elif target.exists():
+                    problems.append("%s: target %s is not in the previous state"
+                                    % (entry["scenario"], target))
+        except OSError as exc:
+            problems.append("%s: rollback failed: %s" % (entry["scenario"], exc))
+    if problems:
+        return "rollback_failed", {"problems": problems, "journal": str(journal_path)}
+    if isinstance(manifest, dict) and manifest.get("journal_id") == journal_id:
+        try:
+            manifest_path.unlink()
+        except OSError:
+            pass
+    cleanup()
+    return "rolled_back", {"scenarios": [e["scenario"] for e in entries]}
+
+
+def promote_native_goldens(manifest_path, golden_dir, approved_sha, fault=None):
+    """Publish a reviewed native stage manifest (N-07).
+
+    Returns (True, summary) or (False, summary).  `fault(name)` is a test hook
+    called at each publication step; raising from it simulates a crash and the
+    publication is then healed through recover_native_promotion (rollback
+    before the durable manifest, committed after it).
+    """
+    import io
+    from PIL import Image
+    golden_dir = Path(golden_dir)
+    manifest_path = Path(manifest_path)
+
+    def fail(reason, **extra):
+        out = {"ok": False, "reason": reason}
+        out.update(extra)
+        return False, out
+
+    if not manifest_path.is_file():
+        return fail("stage manifest not found: %s" % manifest_path)
+    raw = manifest_path.read_bytes()
+    actual_sha = hashlib.sha256(raw).hexdigest()
+    approved = (approved_sha or "").strip().lower()
+    if approved != actual_sha:
+        return fail("manifest not approved: the approval digest does not match the "
+                    "stage manifest sha256 %s (review it and pass its digest)"
+                    % actual_sha)
+    try:
+        doc = _load_json_strict(raw)
+    except ValueError as exc:
+        return fail("stage manifest is not valid JSON: %s" % exc)
+    if not isinstance(doc, dict) or doc.get("schema") != NATIVE_STAGE_SCHEMA:
+        return fail("stage manifest schema %r is not %r"
+                    % (doc.get("schema") if isinstance(doc, dict) else None,
+                       NATIVE_STAGE_SCHEMA))
+    candidates = doc.get("candidates")
+    if not isinstance(candidates, dict) or not candidates:
+        return fail("stage manifest has no candidates")
+    missing_pair = [n for n in NATIVE_PAIR if n not in candidates]
+    if missing_pair:
+        return fail("native promotion requires the full wall pair (missing: %s)"
+                    % ", ".join(missing_pair))
+    stage_dir = manifest_path.parent
+    plan = []
+    for name in sorted(candidates):
+        entry = candidates[name]
+        if not isinstance(entry, dict):
+            return fail("%s: candidate entry is not an object" % name)
+        if (not isinstance(name, str) or not name or "/" in name or ".." in name
+                or name.startswith(".")):
+            return fail("bad scenario name %r" % (name,))
+        cand_name = entry.get("candidate")
+        if (not isinstance(cand_name, str) or "/" in cand_name or ".." in cand_name
+                or cand_name != name + ".png"):
+            return fail("%s: staged candidate name %r is not %s.png"
+                        % (name, cand_name, name))
+        cand_path = stage_dir / cand_name
+        if cand_path.is_symlink() or not cand_path.is_file():
+            return fail("%s: staged candidate missing: %s" % (name, cand_path))
+        data = cand_path.read_bytes()
+        sha = hashlib.sha256(data).hexdigest()
+        if (sha != entry.get("sha256") or not native_is_int(entry.get("bytes"))
+                or len(data) != entry.get("bytes")):
+            return fail("%s: staged bytes do not match the manifest (sha %s, %d bytes)"
+                        % (name, sha, len(data)))
+        try:
+            im = Image.open(io.BytesIO(data))
+            im.load()
+            if im.format != "PNG" or list(im.size) != NATIVE_FRAME_SIZE:
+                return fail("%s: staged candidate is %s %r, not a %r PNG"
+                            % (name, im.format, list(im.size), NATIVE_FRAME_SIZE))
+        except Exception as exc:
+            return fail("%s: staged candidate is not a readable PNG (%s)"
+                        % (name, exc.__class__.__name__))
+        plan.append({"scenario": name, "data": data, "sha256": sha,
+                     "bytes": len(data)})
+    # serialized recoverable publication
+    golden_dir.mkdir(parents=True, exist_ok=True)
+    if (golden_dir / NATIVE_PROMOTE_JOURNAL).exists():
+        # a crashed promotion left a journal: heal it before starting
+        state, detail = recover_native_promotion(golden_dir)
+        if state == "rollback_failed":
+            return fail("a previous promotion needs manual recovery (rollback failed)",
+                        rollback_failed=True, detail=detail)
+    lock_path = golden_dir / NATIVE_PROMOTE_LOCK
+    if lock_path.exists():
+        return fail("another promotion is in progress (lock %s exists); if no "
+                    "promotion is running, a crash happened before the journal was "
+                    "written (no golden was changed): remove the lock after checking"
+                    % lock_path)
+    try:
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    except FileExistsError:
+        return fail("another promotion is in progress (lock %s exists)" % lock_path)
+    os.close(fd)
+    token = "%s-%d" % (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), os.getpid())
+    journal_id = hashlib.sha256((token + actual_sha).encode()).hexdigest()[:16]
+    entries = []
+    for item in plan:
+        target = item["scenario"] + ".png"
+        tpath = golden_dir / target
+        had_prev = tpath.is_file()
+        prev_sha = hashlib.sha256(tpath.read_bytes()).hexdigest() if had_prev else None
+        entries.append({
+            "scenario": item["scenario"], "target": target,
+            "temp": ".%s.new-%s" % (target, token),
+            "backup": ".%s.bak-%s" % (target, token),
+            "had_previous": had_prev, "previous_sha256": prev_sha,
+            "sha256": item["sha256"], "bytes": item["bytes"],
+        })
+    journal = {"schema": "e06-native-golden-journal-1", "id": journal_id,
+               "manifest_sha256": actual_sha, "entries": entries}
+    ops = []
+
+    def step(name):
+        ops.append(name)
+        if fault is not None:
+            fault(name)
+
+    manifest_durable = False
+    try:
+        _write_durable(golden_dir / NATIVE_PROMOTE_JOURNAL,
+                       json.dumps(journal, indent=1, sort_keys=True).encode())
+        step("after_journal")
+        for entry, item in zip(entries, plan):
+            if entry["had_previous"]:
+                bpath = golden_dir / entry["backup"]
+                with open(bpath, "wb") as fh:
+                    fh.write((golden_dir / entry["target"]).read_bytes())
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            with open(golden_dir / entry["temp"], "wb") as fh:
+                fh.write(item["data"])
+                fh.flush()
+                os.fsync(fh.fileno())
+        _fsync_dir(golden_dir)
+        step("after_backup")
+        for entry in entries:
+            os.replace(golden_dir / entry["temp"], golden_dir / entry["target"])
+            _fsync_dir(golden_dir)
+            step("after_replace:%s" % entry["scenario"])
+        manifest = {"schema": "e06-native-golden-promotion-1",
+                    "journal_id": journal_id, "manifest_sha256": actual_sha,
+                    "approved_sha256": approved,
+                    "promoted": {e["scenario"]: {"sha256": e["sha256"],
+                                                 "bytes": e["bytes"]}
+                                 for e in entries}}
+        step("before_manifest")
+        _write_durable(golden_dir / NATIVE_PROMOTE_MANIFEST,
+                       json.dumps(manifest, indent=1, sort_keys=True).encode())
+        manifest_durable = True
+        step("after_manifest")
+        for entry in entries:
+            bpath = golden_dir / entry["backup"]
+            if bpath.exists():
+                bpath.unlink()
+        step("before_cleanup_journal")
+        (golden_dir / NATIVE_PROMOTE_JOURNAL).unlink()
+        lock_path.unlink()
+        _fsync_dir(golden_dir)
+        step("after_publish")
+        return True, {"ok": True, "scenarios": [e["scenario"] for e in entries],
+                      "manifest_sha256": actual_sha,
+                      "promotion_manifest": str(golden_dir / NATIVE_PROMOTE_MANIFEST),
+                      "steps": ops}
+    except BaseException as exc:
+        state, detail = recover_native_promotion(golden_dir)
+        out = {"ok": False, "steps": ops, "error": str(exc),
+               "recovery": state, "detail": detail,
+               "manifest_durable": manifest_durable,
+               "reason": "promotion failed (%s)" % exc.__class__.__name__}
+        if state == "committed":
+            # the durable promotion manifest already exists: by contract the
+            # publication is committed and only the cleanup was interrupted
+            out["ok"] = True
+            out["committed_after_crash"] = True
+            return True, out
+        if state == "rollback_failed":
+            out["rollback_failed"] = True
+        return False, out
 
 
 def native_synthetic_trace(name, sequence, seq_sha):
-    """Plan-derived synthetic schema-3 trace used only by the selftest."""
+    """Plan-derived synthetic schema-4 trace used only by the selftest."""
     rows = native_plan_rows(sequence)
     caps_by_tick = {}
     for cap in native_expected_captures(sequence):
@@ -3958,6 +4861,7 @@ def native_synthetic_trace(name, sequence, seq_sha):
             "clip_time": native_expected_time(index),
             "pose": [0.0, 0.0, round(0.25 * index, 6)],
             "captures": list(caps_by_tick.get(index, [])),
+            "renders": 1,
         })
         prev_keys = plan["keys"]
     planned = len(native_expected_captures(sequence))
@@ -3971,6 +4875,7 @@ def native_synthetic_trace(name, sequence, seq_sha):
         "captures": native_expected_captures(sequence),
         "counts": {"ticks": len(rows), "plan": len(rows),
                    "updates": len(rows), "renders": len(rows),
+                   "renders_unowned": 0,
                    "captures": planned, "captures_requested": planned,
                    "captures_completed": planned, "captures_missed": 0},
         "ticks": ticks,
@@ -4180,80 +5085,57 @@ def selftest_native_trace_contract():
         checks.append(("native capture plan %s: duplicate capture tick refused" % name,
                        bool(native_capture_plan_problems(seq_dup))
                        if len(caps) >= 2 else True))
-    # N-04/N-07: staged native candidates are promoted only as a validated,
-    # paired, atomic batch
-    import tempfile
-    tmp = Path(tempfile.mkdtemp(prefix="selftest-native-promote-"))
-    cand_move = tmp / "cand-move.png"
-    cand_map = tmp / "cand-map.png"
-    cand_open = tmp / "cand-open.png"
-    from PIL import Image as _Image
-    for cand, color in ((cand_move, (255, 0, 0)), (cand_map, (0, 255, 0)),
-                        (cand_open, (0, 0, 255))):
-        _Image.new("RGB", tuple(NATIVE_FRAME_SIZE), color).save(cand)
-    gold_dir = tmp / "goldens"
+        # B-03 render ownership (schema 4): an omitted render at tick 2 and a
+        # duplicate render at tick 13 must fail the fresh trace validator AND
+        # the evidence gate, with totals unchanged in the duplicate case.
+        doc = clone()
+        doc["ticks"][2]["renders"] = 0
+        checks.append(("native trace contract %s: omitted render at tick 2 fails" % name,
+                       bad(doc)))
+        doc = clone()
+        doc["ticks"][13]["renders"] = 2
+        checks.append(("native trace contract %s: duplicate render at tick 13 fails" % name,
+                       bad(doc)))
+        doc = clone()
+        del doc["ticks"][5]["renders"]
+        checks.append(("native trace contract %s: missing renders field fails" % name,
+                       bad(doc)))
+        doc = clone()
+        doc["ticks"][5]["renders"] = True
+        checks.append(("native trace contract %s: bool renders fails" % name,
+                       bad(doc)))
+        doc = clone()
+        doc["ticks"][2]["renders"] = 0
+        got = []
+        native_render_trace_check(doc, lambda label, exp, act, ok: got.append((label, ok)))
+        checks.append(("native trace check %s: render_ownership flags tick 2" % name,
+                       got == [("render_ownership", False)]))
+        doc = clone()
+        doc["ticks"][13]["renders"] = 2
+        doc["ticks"][2]["renders"] = 0
+        ev = native_evidence_checks(doc, sequence, log)
+        ev_failed = [c["name"] for c in ev if not c["pass"]]
+        checks.append(("native evidence %s: duplicate+omitted renders fail "
+                       "render_ownership_per_tick" % name,
+                       "render_ownership_per_tick" in ev_failed))
+        doc = clone()
+        doc["counts"]["renders_unowned"] = 1
+        ev = native_evidence_checks(doc, sequence, log)
+        ev_bad = [c for c in ev if c["name"] == "render_ownership_per_tick"]
+        checks.append(("native evidence %s: unowned render fails" % name,
+                       bool(ev_bad) and not ev_bad[0]["pass"]))
+        # schema-3 (pre-ownership) archive: refused fresh, readable as archive
+        doc = clone()
+        doc["schema"] = "e07-native-trace-3"
+        for rec in doc["ticks"]:
+            rec.pop("renders", None)
+        doc["counts"].pop("renders_unowned", None)
+        checks.append(("native trace contract %s: schema-3 refused fresh" % name,
+                       bad(doc)))
+        checks.append(("native trace contract %s: schema-3 reads as archive" % name,
+                       not validate_native_trace(doc, name, sequence, seq_sha,
+                                                 archived=True)))
 
-    def staged_set(ok=True):
-        return [
-            {"scenario": "c3_native_move", "kind": "native", "ok": ok,
-             "golden": "staged", "golden_candidate": str(cand_move)},
-            {"scenario": "c3_native_map", "kind": "native", "ok": ok,
-             "golden": "staged", "golden_candidate": str(cand_map)},
-            {"scenario": "c3_native_map_open", "kind": "native", "ok": ok,
-             "golden": "staged", "golden_candidate": str(cand_open)},
-        ]
-
-    results = staged_set(ok=True)
-    results[2]["ok"] = False
-    promoted = promote_native_goldens(results, gold_dir, manifest_path=tmp / "m1.json")
-    checks.append(("native accept: aggregate failure promotes nothing",
-                   promoted is False and not gold_dir.exists()
-                   and all(r["golden"].startswith("refused") for r in results)))
-
-    # single-map bypass: the pair is required for ANY native promotion
-    results = [staged_set(ok=True)[1]]
-    promoted = promote_native_goldens(results, gold_dir, manifest_path=tmp / "m2.json")
-    checks.append(("native accept: single-map promotion is refused (pair required)",
-                   promoted is False and not gold_dir.exists()
-                   and results[0]["golden"].startswith("refused")))
-
-    # missing candidate: the whole set is validated before any write
-    results = staged_set(ok=True)
-    missing = tmp / "gone.png"
-    results[0]["golden_candidate"] = str(missing)
-    promoted = promote_native_goldens(results, gold_dir, manifest_path=tmp / "m3.json")
-    checks.append(("native accept: missing candidate refuses the whole set",
-                   promoted is False and not gold_dir.exists()
-                   and all(r["golden"].startswith("refused") for r in results)))
-
-    # full pair present: promotes the whole set atomically + manifest
-    results = staged_set(ok=True)
-    promoted = promote_native_goldens(results, gold_dir, manifest_path=tmp / "m4.json")
-    manifest = json.loads((tmp / "m4.json").read_text()) if (tmp / "m4.json").is_file() else {}
-    checks.append(("native accept: paired set promotes atomically with manifest",
-                   promoted is True
-                   and (gold_dir / "c3_native_move.png").read_bytes() == cand_move.read_bytes()
-                   and (gold_dir / "c3_native_map.png").read_bytes() == cand_map.read_bytes()
-                   and (gold_dir / "c3_native_map_open.png").read_bytes() == cand_open.read_bytes()
-                   and all(r["golden"] == "written" for r in results)
-                   and sorted(manifest.get("promoted", {}).keys())
-                   == ["c3_native_map", "c3_native_map_open", "c3_native_move"]))
-
-    # copy/rename failure: previous goldens restored, nothing partial remains
-    before_map = (gold_dir / "c3_native_map.png").read_bytes()
-    before_open = (gold_dir / "c3_native_map_open.png").read_bytes()
-    blocker = gold_dir / "c3_native_map_open.png.new-s3c"
-    blocker.mkdir()  # a directory at the temp name makes the copy fail
-    results = staged_set(ok=True)
-    promoted = promote_native_goldens(results, gold_dir, manifest_path=tmp / "m5.json")
-    checks.append(("native accept: promotion failure rolls back cleanly",
-                   promoted is False
-                   and (gold_dir / "c3_native_map.png").read_bytes() == before_map
-                   and (gold_dir / "c3_native_map_open.png").read_bytes() == before_open
-                   and not (gold_dir / "c3_native_move.png.new-s3c").exists()
-                   and blocker.is_dir()
-                   and all(r["golden"].startswith("refused") for r in results)))
-    blocker.rmdir()
 
     # archived reads: the explicit archive path accepts schema 1/2 traces
     seq_file, seq_sha, seq_problems = c3_sequence_paths("c3_native_move")
@@ -4274,7 +5156,6 @@ def selftest_native_trace_contract():
                        and bool(validate_native_trace(arch1, "c3_native_move", seq,
                                                       seq_sha))))
 
-    shutil.rmtree(str(tmp), ignore_errors=True)
     return checks
 
 
@@ -4282,37 +5163,30 @@ def selftest():
     """Negative controls: the harness must fail when the client breaks on purpose."""
     checks = selftest_expectations_schema()
     prepare()
-    os.environ["OPENMT2_TESTROOM_BREAK"] = "1"
-    try:
-        r = run_scenario("ui_2d")
-    finally:
-        del os.environ["OPENMT2_TESTROOM_BREAK"]
+    r = run_scenario("ui_2d", break_=True)
     checks.append(("swallowed script callback fails the run", r["ok"] is False
                    and r["exit_code"] == 3 and bool(r.get("callback_failures"))))
-    os.environ["OPENMT2_TESTROOM_MUTATE"] = "1"
-    try:
-        r = run_scenario("ui_2d")
-    finally:
-        del os.environ["OPENMT2_TESTROOM_MUTATE"]
+    r = run_scenario("ui_2d", mutate=True)
     checks.append(("deliberate visual regression fails the golden", r["ok"] is False
                    and r.get("matches_golden") is False
                    and r.get("similarity", 100.0) < MIN_SIMILARITY))
-    # N-08: explicit env parsing: "false", "0" and whitespace must NOT enable
-    # the legacy mutation/break controls (previously any non-empty non-"0" did).
-    for label, value in (("false", "false"), ("0", "0"), ("whitespace", "   ")):
-        os.environ["OPENMT2_TESTROOM_MUTATE"] = value
-        os.environ["OPENMT2_TESTROOM_BREAK"] = value
-        try:
-            r = run_scenario("ui_2d")
-        finally:
-            del os.environ["OPENMT2_TESTROOM_MUTATE"]
-            del os.environ["OPENMT2_TESTROOM_BREAK"]
+    # N-08: the pack's explicit env parsing: "false", "0", whitespace, ASCII
+    # VT/FF and an unknown value are OFF.  These are explicit control VALUES
+    # passed to the child (extra_env), never ambient parent controls.
+    for label, value in (("false", "false"), ("0", "0"), ("whitespace", "   "),
+                         ("vt_ff", "\x0b\x0c"), ("bogus", "bogus")):
+        r = run_scenario("ui_2d", extra_env={"OPENMT2_TESTROOM_MUTATE": value,
+                                              "OPENMT2_TESTROOM_BREAK": value})
         checks.append(("env value %r is off for legacy mutate/break" % label,
                        r["ok"] is True and r.get("matches_golden") is True))
     checks.extend(selftest_accept_refusals())
     checks.extend(selftest_postrun_validation())
+    checks.extend(selftest_legacy_env_scoping())
     checks.extend(selftest_native_probe())
+    checks.extend(selftest_native_teardown())
+    checks.extend(selftest_native_render_fault())
     checks.extend(selftest_native_trace_contract())
+    checks.extend(selftest_native_promotion())
     for label, passed in checks:
         print("selftest %-44s %s" % (label, "PASS" if passed else "FAIL"))
     return 0 if all(p for _, p in checks) else 1
@@ -4327,6 +5201,15 @@ def main():
         # trace, checkpoints, image checks and the oracle still gate it)
         candidate = True
         args.remove("--candidate")
+    approved_sha = None
+    if "--approved" in args:
+        idx = args.index("--approved")
+        if idx + 1 >= len(args):
+            print("e06_testroom: --approved needs the approved manifest sha256",
+                  file=sys.stderr)
+            return 2
+        approved_sha = args[idx + 1]
+        del args[idx:idx + 2]
     names = args or (SCENARIOS + C3_SCENARIOS)
     # strict expectation schema (P6): a typo or malformed declaration fails
     # before any client process is started
@@ -4354,14 +5237,44 @@ def main():
                   file=sys.stderr)
             return 2
         return check_archived_traces(args[0], args[1:])
+    if mode == "promote":
+        # N-07: explicit promotion of a reviewed native stage manifest.  The
+        # approval boundary is the manifest digest the reviewer read: the
+        # manifest bytes must hash to --approved, every staged candidate is
+        # re-read and re-decoded, and the publication is serialized,
+        # journaled and recoverable.
+        if len(args) != 1 or not approved_sha:
+            print("usage: e06_testroom.py promote <stage-manifest.json> "
+                  "--approved <manifest sha256>", file=sys.stderr)
+            return 2
+        prepare()
+        ok, out = promote_native_goldens(Path(args[0]).resolve(), GOLDEN_DIR,
+                                         approved_sha)
+        try:
+            (RUN_DIR / "golden-promotion-result.json").write_text(
+                json.dumps(out, indent=1, sort_keys=True))
+        except OSError:
+            pass
+        print("promote %s: %s" % (args[0], "OK" if ok else "REFUSED"))
+        for key in ("reason", "recovery", "rollback_failed", "scenarios",
+                    "manifest_sha256", "steps", "detail"):
+            if key in out:
+                print("  %s: %s" % (key, out[key]))
+        return 0 if ok else 1
     if mode not in ("run", "accept"):
-        sys.exit("usage: e06_testroom.py run|accept|selftest|selftest-c3|"
-                 "frozen-clip-negative|archive-check [--candidate] [scenario ...]")
+        sys.exit("usage: e06_testroom.py run|accept|promote|selftest|selftest-c3|"
+                 "frozen-clip-negative|archive-check [--candidate] [--approved SHA] "
+                 "[scenario ...]")
     known = list(SCENARIOS) + list(C3_SCENARIOS) + list(NATIVE_SCENARIOS)
     unknown = [n for n in names if n not in known]
     if unknown:
         print("e06_testroom: unknown scenario(s): %s (known: %s)"
               % (", ".join(unknown), ", ".join(known)), file=sys.stderr)
+        return 2
+    if len(set(names)) != len(names):
+        dups = sorted(n for n in set(names) if names.count(n) > 1)
+        print("e06_testroom: duplicate scenario name(s) in one invocation: %s"
+              % ", ".join(dups), file=sys.stderr)
         return 2
     # N-07: promotion scope.  accept is legacy-only or native-only, never a
     # mixed set, and any native promotion requires the full wall pair so a
@@ -4383,8 +5296,10 @@ def main():
                       file=sys.stderr)
                 return 2
         if native_req:
-            print("e06_testroom: native accept set %s; review the staged candidates "
-                  "and manifests under %s/golden-candidates before promoting"
+            print("e06_testroom: native accept set %s is STAGE-ONLY (N-07): the "
+                  "candidates are written under %s/golden-candidates and the golden "
+                  "directory is NOT touched.  Review the staged manifest, then run "
+                  "'e06_testroom.py promote <manifest> --approved <sha256>'."
                   % (", ".join(names), RUN_DIR))
     prepare()
     results = []
@@ -4427,12 +5342,35 @@ def main():
                "sample_tolerance": SAMPLE_TOLERANCE, "candidate": candidate,
                "ok": all(r["ok"] for r in results), "results": results}
     if mode == "accept":
-        # N-04/N-07: promote the staged native candidates only as one
-        # validated, paired, atomic batch after the aggregate gates passed
-        promoted = promote_native_goldens(results, GOLDEN_DIR)
-        summary["promoted"] = bool(promoted)
-        summary["ok"] = all(r["ok"] for r in results) and bool(promoted)
-        summary["results"] = results
+        native_results = [r for r in results if r.get("kind") == "native"]
+        if native_results:
+            # N-07: native accept is STAGE-ONLY.  The candidates and their
+            # verified manifest are written under <run_dir>/golden-candidates;
+            # the golden directory stays untouched until an explicit
+            # `promote <manifest> --approved <sha256>`.
+            stage_dir = RUN_DIR / "golden-candidates"
+            try:
+                mpath, msha = write_native_stage_manifest(native_results, stage_dir)
+                summary["staged_manifest"] = str(mpath)
+                summary["staged_manifest_sha256"] = msha
+                summary["ok"] = all(r["ok"] for r in results)
+                print("e06_testroom: native accept staged %d candidate(s) under %s"
+                      % (len(native_results), stage_dir))
+                print("e06_testroom: review the staged PNGs and %s (sha256 %s), then:"
+                      % (mpath, msha))
+                print("  python3 e06_testroom.py promote %s --approved %s"
+                      % (mpath, msha))
+            except ValueError as exc:
+                for r in native_results:
+                    r["golden"] = ("refused: %s; candidate kept at %s"
+                                   % (exc, r.get("golden_candidate")))
+                summary["ok"] = False
+                summary["stage_error"] = str(exc)
+                print("e06_testroom: native accept refused at staging: %s" % exc)
+            summary["results"] = results
+        else:
+            # legacy accept keeps its direct per-scenario golden write
+            summary["ok"] = all(r["ok"] for r in results)
     (RUN_DIR / "result.json").write_text(json.dumps(summary, indent=1))
     for r in results:
         if r.get("kind") == "c3":

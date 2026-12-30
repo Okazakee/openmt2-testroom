@@ -72,7 +72,8 @@ and the CI and launcher preflight verify every entry.
 
 ```bash
 python3 e06_testroom.py run [scenario ...]      # run + compare (default: all 13 scenarios)
-python3 e06_testroom.py accept [scenario ...]   # write goldens (see "Accept scope" below; never in CI)
+python3 e06_testroom.py accept [scenario ...]   # legacy: write goldens; native: STAGE only (see "Accept scope")
+python3 e06_testroom.py promote <manifest.json> --approved <sha256>  # native: publish a reviewed stage manifest
 python3 e06_testroom.py selftest                # E06 negative controls
 python3 e06_testroom.py selftest-c3             # E07 3C negative controls
 ```
@@ -80,7 +81,9 @@ python3 e06_testroom.py selftest-c3             # E07 3C negative controls
 The default `run` list is the 9 E06 scenarios followed by the 4 E07 3C
 scenarios (`c3_move`, `c3_camera`, `c3_anim`, `c3_interactive`), 13 scenarios
 per backend = 39 runs across GL/VK/GLES. `accept` is never invoked by the CI
-scripts; it writes a golden only after every assertion passes.
+scripts. Legacy `accept` writes a golden only after every assertion passes;
+native `accept` is stage-only and `promote --approved` is the only writer of
+native goldens (see "Accept scope").
 
 Environment knobs:
 
@@ -101,7 +104,9 @@ The driver sets `OPENMT2_TESTROOM=1` for the client process. The client reads
 that variable once at native startup and freezes the value. Parsing is explicit
 (N-08): ON only for `1`, `true`, `yes`, `on` (case-insensitive, surrounding
 whitespace trimmed); OFF for unset, empty, whitespace-only, `0`, `false`, `no`,
-`off` and any unrecognised value. The same latch covers the two native flags
+`off` and any unrecognised value. The trim set is the full ASCII whitespace
+set Python's `str.strip()` uses (space, tab, LF, CR, VT `0x0b`, FF `0x0c`), so
+pack and client parse the same strings. The same latch covers the two native flags
 `OPENMT2_TESTROOM_FIXED_STEP` and `OPENMT2_TESTROOM_MUTATE`, so a post-start
 environment change has no effect (covered by `test_python_client_api`). The
 same frozen value drives the non-interactive loading screen, the
@@ -146,11 +151,12 @@ must not stay background. Exact pixel samples accept at most
 `SAMPLE_TOLERANCE = 1` per channel (an LSB of blend rounding between the GL
 reference and VK/GLES glyph edges is accepted; a blank/absent draw is far
 outside it). The golden-similarity tolerance (`TOLERANCE = 2`, min similarity
-99.5%), colour-count bounds and region checks are not relaxed. `accept` writes
-a golden only after every gate passed — process exit 0, no timeout, no script
-errors, no script callback failures, the pixel assertions and a captured
-frame; otherwise it refuses (`golden: "refused: ..."`) and leaves the existing
-golden bytes untouched. `selftest` exercises that refusal three ways (valid
+99.5%), colour-count bounds and region checks are not relaxed. Legacy `accept`
+writes a golden only after every gate passed — process exit 0, no timeout, no
+script errors, no script callback failures, the pixel assertions and a
+captured frame; otherwise it refuses (`golden: "refused: ..."`) and leaves the
+existing golden bytes untouched (the native path only stages and never writes a
+golden, see "Accept scope"). `selftest` exercises that refusal three ways (valid
 PNG + callback failure, failed assertions, timeout; golden hash compared
 before/after) on a scratch golden directory under the run dir.
 
@@ -388,13 +394,30 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   `./run_testroom_3c.sh` (GL), `--backend vk`, `--backend gles`; check
   W/A/S/D + Shift, drag orbit, Q/E, R/F, +/- zoom, Esc quit, window focus
   loss/refocus without stuck movement or drag, and a clean process exit.
-  Native desktop checklist (`./run_testroom_3c.sh --native`, same three
-  backends): W/A/S/D and the alias arrows move; press W and Up together,
-  release one: movement continues, release the other: it stops; drag while a
-  direction is held orbits without re-aiming the held move (defined
-  limitation); hold through an orbit and re-press to take the new heading;
-  focus out/in releases movement and drag (no stuck key); Esc quits; the window
-  closes and the process exits with the actor deleted and every DIK released.
+  Native desktop checklist: run the pinned tuple on the laptop with explicit
+  laptop-local paths (the launcher defaults point at the historical
+  `builds/e07-<backend>` binaries, which have no native clock/readback):
+
+  ```bash
+  ./run_testroom_3c.sh --native --backend gl \
+    --build <laptop pinned GL binary> --runtime <laptop devkit runtime> \
+    --stdlib <laptop lib_real>
+  # and the same with --backend vk / --backend gles and the matching binary
+  ```
+
+  Driver note: the launcher's `vk` branch selects the software Vulkan driver
+  (`VK_LOADER_DRIVERS_SELECT=lvp_icd*` + validation layer) and the `gles`
+  branch forces llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe`);
+  only the `gl` branch uses the host GL driver. State which driver each
+  screenshot/observation came from.
+  Checks: W/A/S/D and the alias arrows move; press W and Up together, release
+  one: movement continues, release the other: it stops; drag while a direction
+  is held orbits without re-aiming the held move (defined limitation); hold
+  through an orbit and re-press to take the new heading; simultaneous press
+  and drag; focus out/in releases movement and drag (no stuck key); Esc and
+  the title-bar close both quit; the window closes and the process exits with
+  the actor deleted (teardown guard starts at `CreateInstance`, log line
+  `NATIVE teardown created=1 deleted=1 has_after=0`) and every DIK released.
   Shift, ground picking and prop collision are deferred out of the native
   switch (the engine DIK route has no run modifier). This is the only closure
   item that cannot be automated headless.
@@ -415,44 +438,74 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   `OnRender`). They are not in the default 13-scenario list; run them
   explicitly, e.g.
   `bash ci/e06_ci_headless.sh gl --run-only --scenarios "c3_native_map c3_native_map_open"`.
-- Native animation witness (B-01), deterministic native time contract and
-  evidence gate (S3c/B-03): `chr.GetMotionState(vid)`,
+- Native getter contract (B-01/N-06): `chr.GetMotionState(vid)`,
   `chr.GetMotionTime(vid)` and `chr.GetBonePosition(vid, model, bone)` exist
-  only in testroom mode; `GetBonePosition` is bounds-checked and null-safe
-  (large/negative model index, unknown bone or no deformed pose -> `None`,
-  never an assert or an out-of-bounds read; covered by the `native-probe`
-  selftest with the real client). The native driver runs with
-  `OPENMT2_TESTROOM_FIXED_STEP=1` set explicitly on the native child only
-  (never inherited from the caller, never forwarded to legacy E06/E07): the
-  client clock advances exactly once per `app.UpdateGame` tick (17/16 ms
-  alternating from tick zero), frame-skip calibration is off and every update
-  renders. A FRESH run or accept must produce trace schema
-  `e07-native-trace-3`; schema 1/2 are refused for fresh execution and are
-  read only through `e06_testroom.py archive-check <scenario> <trace.json>`
-  (B-03). The runtime gate enforces: `counts.renders == updates == ticks ==
-  plan`, captures requested == completed == planned with no misses, the
-  process `NATIVE done` counters agree and differ by exactly one exit-only
-  render after trace finalization; every row's `engine_time` follows the
-  exact 17/16 ms schedule and `clip_time` equals it; `motion` identity
-  (WAIT(1) -> RUN(3) -> WAIT(1)), `clip_time_advances`, `pose_advances` and
-  `locomotion_with_clip` are mandatory checks and required scene assertions.
-  The validator is type-strict: `true` never passes for an integer press, and
-  the null `goto_dispatch` field must be PRESENT on every row.
+  only in testroom mode. Arguments are validated BEFORE narrowing to int: a
+  float, None, string, bool or missing argument raises `TypeError` and leaves
+  no pending exception (a valid call right after still works); an integer
+  outside the C int range returns `None` (2**31, 2**32 and -2**32 are
+  rejected, never narrowed to model 0). `GetBonePosition` returns a 3-float
+  tuple (the bone matrix translation) for an existing actor, in-range model
+  index and known bone name, and `None` for an absent actor, an out-of-range
+  model index, a missing model instance, an unknown bone or a null bone
+  matrix. The engine initializes an undeformed pose to `(0, 0, 0)`: a
+  pre-deform call returns that zero pose, NOT None. The engine's world-pose
+  accessor still asserts its internal skeleton invariant before it can return
+  null; with the initialized fixture that assertion is unreachable (the client
+  checks the null bone matrix first), so no witness is needed. Covered by the
+  `native-probe` selftest with the real client.
+- Deterministic native time contract, evidence gate and render ownership
+  (S3d/B-03): the native driver runs with `OPENMT2_TESTROOM_FIXED_STEP=1` set
+  explicitly on the native child only (never inherited from the caller,
+  stripped from every legacy E06/E07 spawn, unset by `run_testroom_3c.sh`).
+  The client clock advances exactly once per `app.UpdateGame` tick (17/16 ms
+  alternating from tick zero), frame-skip calibration is off, and every
+  update owns exactly one drawn frame: OnUpdate performs the tick, OnRender
+  draws the frame owned by that update and consumes the capture due at that
+  tick. There is no hold or compensation frame in the fixed-step path (the
+  old pause-parity hold was removed with the per-update clock: an OnUpdate
+  either performs the next tick or finishes the scenario). A FRESH run or
+  accept must produce trace schema `e07-native-trace-4`; schema 1/2/3 are
+  refused for fresh execution and are read only through
+  `e06_testroom.py archive-check <scenario> <trace.json>` (B-03; the archived
+  schema-1/2/3 traces predate the render-ownership field and cannot be
+  fresh-validated). Every row carries `renders`: the number of drawn frames
+  owned by that tick's update, exactly 1 in fixed-step including capture
+  ticks; `counts.renders_unowned` counts drawn frames with no owning update
+  and must be 0. The scene asserts the same (`render_ownership`) and the
+  driver enforces it in `validate_native_trace` (fresh) and in the
+  `render_ownership_per_tick` evidence check: an omitted render (0) or a
+  duplicate render (2) fails both. Negative controls: tamper cases in
+  `selftest` (omitted tick 2, duplicate tick 13, missing/bool renders) and a
+  real-client probe (`OPENMT2_TESTROOM_RENDER_FAULT=omit:<tick>|dup:<tick>`,
+  native child only) proving the fresh gate rejects both. The runtime gate
+  also enforces: `counts.renders == updates == ticks == plan`, captures
+  requested == completed == planned with no misses, the process `NATIVE done`
+  counters agree and differ by exactly one exit-only render after trace
+  finalization; every row's `engine_time` follows the exact 17/16 ms schedule
+  and `clip_time` equals it; `motion` identity (WAIT(1) -> RUN(3) -> WAIT(1)),
+  `clip_time_advances`, `pose_advances` and `locomotion_with_clip` are
+  mandatory checks and required scene assertions. The validator is
+  type-strict: `true` never passes for an integer press, and the null
+  `goto_dispatch` field must be PRESENT on every row.
 - Capture plan (N-05): capture ticks are unique and strictly increasing; the
   driver rejects duplicates in preflight and the scene rejects them in
   `native_read_sequence`; at most one capture is requested per render (single
   deferred client slot) and requested vs completed vs missed are logged and
   recorded separately in `counts`.
-- Frozen-clip negative (required regression, not just a synthetic selftest):
-  `python3 e06_testroom.py frozen-clip-negative c3_native_move` runs the
-  positive scenario and the same scenario with `OPENMT2_TESTROOM_MUTATE=1`
-  (fixed-step, native child only) and asserts: the frozen trace is a valid
-  fresh schema-3 trace; exactly `clip_time_advances`, `pose_advances`,
+- Frozen-clip negative (required promotion step, real client): the positive
+  `c3_native_move` trace is compared against the run with
+  `OPENMT2_TESTROOM_MUTATE=1`; assert: the frozen trace is a valid fresh
+  schema-4 trace; exactly `clip_time_advances`, `pose_advances`,
   `locomotion_with_clip` and the aggregate `scene_assertions` fail (scene and
   driver); actor, camera, engine clock, key edges and motion identity are
   identical to the positive run (actor state preserved); the run is red
-  (exit 3, golden not matched). Exit 0 only when all of that holds. It is also
-  the `--frozen-clip-negative` step of `ci/e06_ci.sh` / the headless wrapper.
+  (exit 3, golden not matched). `python3 e06_testroom.py
+  frozen-clip-negative c3_native_move` exits 0 only when all of that holds.
+  In `ci/e06_ci.sh` it is a REQUIRED promotion step: a run that includes any
+  `c3_native_*` scenario is refused (exit 2) without `--frozen-clip-negative`
+  and the gate summary records `frozen_required=1
+  frozen_clip_negative=<rc>` (also in `env.txt` and the artifacts).
 - Native live mode: `./run_testroom_3c.sh --native` starts the same native 3C
   actor on `pack/testroom/map` with W/A/S/D or arrow keys and mouse-drag
   camera orbit through the same input adapter, Esc quit; the legacy
@@ -466,29 +519,34 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   pressed; dragging the camera while a direction is held orbits the camera but
   does not re-aim the running move, and holding through an orbit keeps the
   original heading until the key is released and pressed again. Focus loss
-  clears the drag and releases every held DIK; the actor is deleted in a
-  `finally` covering the whole bootstrap after actor creation. A bounded
-  headless proof is `run_testroom_3c.sh --native --ticks 60 --shot
-  native_live.tga` (add `--run-dir`/`--build`/`--backend` as needed).
-- Pinned one-shot recipe for the three native scenarios on the S3c worktree
-  (all paths explicit, nothing resolved from the default checkout):
+  clears the drag and releases every held DIK.
+- Teardown ownership (B-02): `native_boot_actor` calls the teardown guard's
+  `created_now` immediately after `charmod.CreateInstance` (before
+  SelectInstance and the position/facing setup); replay, live and probe all
+  wrap the call in one `try/finally` that releases held input and deletes the
+  instance exactly once, printing `NATIVE teardown created=1 deleted=1
+  has_after=0`. Failure injection after creation
+  (`OPENMT2_E07_FAIL_AFTER_CREATE=after_create|after_select`, child only)
+  proves the actor is deleted and no process is leaked in all three entry
+  paths (selftest `native teardown ...`). A bounded headless proof is
+  `run_testroom_3c.sh --native --ticks 60 --shot native_live.tga` (add
+  `--run-dir`/`--build`/`--backend` as needed).
+- Pinned one-shot recipe for the three native scenarios on the S3d worktree
+  (all paths explicit, nothing resolved from the default checkout; the
+  `--frozen-clip-negative` flag is mandatory with native scenarios since S3d):
 
   ```bash
   ROOT="${OPENMT2_ROOT:-$HOME/openmt2}"
-  HARNESS="$ROOT/worktrees/r10-s3c"           # the harness being read
+  HARNESS="$ROOT/worktrees/r10-s3d"           # the harness being read
   for label in gl vk gles; do
     E06_HARNESS="$HARNESS" \
-    E06_BUILD="$ROOT/work/phase3-p31/openmt2-s3c-$label" \
+    E06_BUILD="$ROOT/work/phase3-p31/openmt2-s3d-$label" \
     E06_GOLDEN_DIR="$HARNESS/goldens" \
     E06_RUN_DIR="$ROOT/test-results/<run>-$label" \
       bash "$HARNESS/ci/e06_ci_headless.sh" "$label" --run-only \
+        --frozen-clip-negative \
         --scenarios "c3_native_move c3_native_map c3_native_map_open"
   done
-  # required frozen-clip regression on the same binary:
-  E06_HARNESS="$HARNESS" E06_BUILD="$ROOT/work/phase3-p31/openmt2-s3c-gl" \
-  E06_GOLDEN_DIR="$HARNESS/goldens" E06_RUN_DIR="$ROOT/test-results/<run>-neg" \
-    bash "$HARNESS/ci/e06_ci_headless.sh" gl --run-only --frozen-clip-negative \
-      --scenarios "c3_native_move"
   ```
 
   The backend is the positional label (not a `--backend` option of the
@@ -498,19 +556,39 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   `E06_BUILD` it uses the legacy `builds/client-*` binary (no native
   bindings, no readbacks). The tested tuple is pinned in `REPRODUCE.md`.
 - Accept scope (N-07): `accept` is legacy-only or native-only, never a mixed
-  set; any native accept requires the full wall pair `c3_native_map` +
-  `c3_native_map_open` (a single-map accept is refused with exit 2 before any
-  run). Candidates are staged under `<run_dir>/golden-candidates/` with a
-  per-scenario manifest (`sha256`, bytes). Review step before promoting: read
-  `golden-candidates/`, run `sha256sum <run_dir>/golden-candidates/*.png`,
-  inspect the candidate against the current golden (e.g. `python3 -m` PIL
-  diff or `compare`) and confirm the difference is the intended one; the
-  driver validates the WHOLE set (readable 1024x768 PNG, sha256 matches the
-  manifest) before any write, copies to temp names and renames atomically,
-  restores the previous goldens on any copy/rename error, writes
-  `<run_dir>/golden-promotion-manifest.json`, and exits nonzero on any
-  missing candidate or failed step with no partial promoted state. Update
-  `goldens/SHA256SUMS` in the same commit as a promoted golden.
+  set; duplicate scenario names in one invocation are refused (exit 2); any
+  native accept requires the full wall pair `c3_native_map` +
+  `c3_native_map_open` (single-map refused, exit 2 before any run). A native
+  `accept` is STAGE-ONLY: it runs the scenarios, writes the candidates and a
+  verified `manifest.json` (each candidate re-read by bytes: sha256, size and
+  a decoded 1024x768 PNG) under `<run_dir>/golden-candidates/`, and does NOT
+  touch the golden directory. Promotion is a separate, explicit step from the
+  reviewed manifest:
+
+  ```bash
+  python3 e06_testroom.py accept c3_native_move c3_native_map c3_native_map_open
+  # review the staged PNGs and the manifest digest printed by accept, then:
+  python3 e06_testroom.py promote <run_dir>/golden-candidates/manifest.json \
+    --approved <manifest sha256>
+  ```
+
+  `promote` refuses unless the manifest bytes hash to `--approved`, refuses
+  duplicate scenario keys, missing pair members, bytes that changed after
+  staging and non-PNG/wrong-size candidates (all read from the staged bytes),
+  then publishes under `golden_dir/.promote.lock` (a concurrent promotion is
+  refused): journal `.promote-journal.json` (fsync + rename) -> backups and
+  temp copies (fsync) -> per-file `os.replace` -> durable
+  `promotion-manifest.json` -> only then backup/journal/lock cleanup. A crash
+  before the durable manifest is rolled back (previous goldens restored from
+  the backups); a crash after it is completed; a rollback that cannot restore
+  (missing backup with a changed target) returns `rollback_failed` with the
+  journal kept and the unresolved entries listed - it never claims the
+  previous goldens were restored. `recover_native_promotion` is exercised on
+  hand-built interrupted states in the selftest. Per-file `os.replace` is not
+  multi-file atomicity: visibility of the set is serialized by the lock and
+  recoverable through the journal/manifest. Update `goldens/SHA256SUMS` in
+  the same commit as a promoted golden.
+
 - Pack manifest modes: `pack/testroom/manifest` (`version = 1`) lists the
   committed sequences on the `sequences = ...` line; that is the current
   mode and the driver refuses any scenario whose sequence is not listed or

@@ -87,6 +87,18 @@ if [ ${#SCENARIOS[@]} -eq 0 ]; then
              c3_move c3_camera c3_anim c3_interactive)
 fi
 
+# S3d/N-08: a run that includes any native scenario MUST also run the real
+# frozen-clip negative: it is a REQUIRED promotion step, not a manual extra.
+NEED_FROZEN=0
+if [ "$DO_RUN" = 1 ]; then
+  for s in "${SCENARIOS[@]}"; do
+    case "$s" in c3_native_*) NEED_FROZEN=1 ;; esac
+  done
+fi
+if [ "$NEED_FROZEN" = 1 ] && [ "$DO_FROZEN" = 0 ]; then
+  die "native scenarios in this run require --frozen-clip-negative: the real frozen-clip negative is a required promotion step (N-08)"
+fi
+
 # ---- preflight -------------------------------------------------------------
 command -v python3 >/dev/null 2>&1 || die "python3 not found"
 [ -f "$DRIVER" ] || die "driver not found: $DRIVER (set E06_HARNESS)"
@@ -177,6 +189,10 @@ if [ "$DO_FROZEN" = 1 ]; then
   echo "== frozen-clip-negative rc=$rc_frozen"
 fi
 
+GATES_LINE="e06_ci: gates selftest=$rc_selftest run=$rc_run frozen_clip_negative=$rc_frozen frozen_required=$NEED_FROZEN native_scenarios=$NEED_FROZEN"
+echo "$GATES_LINE"
+if [ -n "$LOGFILE" ]; then echo "$GATES_LINE" >> "$LOGFILE"; fi
+
 # ---- archive ---------------------------------------------------------------
 archive() {
   [ -n "$ARTIFACT_DIR" ] || return 0
@@ -218,6 +234,7 @@ archive() {
     echo "e06_harness: $HARNESS"
     echo "offline_unshare: $OFFLINE"
     echo "exit: selftest=$rc_selftest run=$rc_run frozen_clip_negative=$rc_frozen"
+    echo "frozen_clip_negative: required=$NEED_FROZEN rc=$rc_frozen (required when a native scenario is in the run; N-08)"
     echo "binary: $BUILD"
     sha256sum "$BUILD" "$DRIVER" 2>/dev/null || true
     echo "run_dir: $RUN_DIR"
@@ -247,5 +264,5 @@ if [ "$rc_selftest" != 0 ] || [ "$rc_run" != 0 ] || [ "$rc_frozen" != 0 ]; then
   echo "e06_ci: FAILED (selftest rc=$rc_selftest run rc=$rc_run frozen rc=$rc_frozen)"
   exit 1
 fi
-echo "e06_ci: OK label=$LABEL"
+echo "e06_ci: OK label=$LABEL selftest=$rc_selftest run=$rc_run frozen_clip_negative=$rc_frozen frozen_required=$NEED_FROZEN"
 exit 0

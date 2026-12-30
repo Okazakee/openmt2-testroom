@@ -270,7 +270,9 @@ if [ "${E06_HEADLESS_INNER:-}" != 1 ]; then
   # set explicitly by the driver only on the native child process (fixed-step
   # on every native run, mutation only in the frozen-clip-negative regression,
   # selected with --frozen-clip-negative).  Legacy E06/E07 runs never inherit
-  # them.
+  # them.  S3d: e06_ci.sh REFUSES (exit 2) any run that selects a c3_native_*
+  # scenario without --frozen-clip-negative: the real frozen-clip negative is a
+  # required promotion step and the gate summary records frozen_required=1.
 
   # artifact dir: mapped path on argv + explicit rw mount of a FRESH staging
   # directory for this invocation (also when the target lives under ROOT).

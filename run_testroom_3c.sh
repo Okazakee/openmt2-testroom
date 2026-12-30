@@ -141,6 +141,12 @@ if [ "$PRINT_ONLY" = 1 ]; then
 fi
 
 cd "$RUN_DIR"
+# N-08: native controls are never inherited from the caller's environment.
+# The launcher passes only the controls the selected mode needs; a legacy
+# interactive/replay run gets none of the fixed-step/mutate/fault controls.
+unset OPENMT2_TESTROOM_FIXED_STEP OPENMT2_TESTROOM_MUTATE OPENMT2_TESTROOM_BREAK \
+      OPENMT2_TESTROOM_RENDER_FAULT OPENMT2_E07_FAIL_AFTER_CREATE \
+      OPENMT2_E07_MUTATE OPENMT2_E07_BREAK
 export LD_LIBRARY_PATH="$RUNTIME"
 export OPENMT2_TESTROOM=1
 export OPENMT2_PYTHON_STDLIB="$STDLIB"

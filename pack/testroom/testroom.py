@@ -1703,12 +1703,13 @@ charmod = __import__("chr")
 NATIVE_SCREEN_W = 1024
 NATIVE_SCREEN_H = 768
 NATIVE_SEQUENCE_SCHEMA = "e07-native-replay-1"
-# trace schema 3: schema 2 (one row per UPDATE, logged key edges and goto
-# dispatch bound to the plan, render phase separated) plus the B-01 native
-# animation readback per tick: motion index/key/type, clip_time (engine
-# GetLocalTime) and the Bip01_body bone pose.  Schema 1/2 traces stay valid
-# read-only input for the archived evidence.
-NATIVE_TRACE_SCHEMA = "e07-native-trace-3"
+# trace schema 4: schema 3 plus per-tick RENDER OWNERSHIP (B-03).  Every trace
+# row carries `renders`: the number of drawn frames owned by that row's update
+# (the update performed in OnUpdate); a fixed-step trace must have exactly 1.
+# `counts.renders_unowned` counts drawn frames that no update owned (they must
+# be 0).  Schema 1/2/3 traces stay valid read-only input for the archived
+# evidence (schema 4 is required for a fresh run/accept).
+NATIVE_TRACE_SCHEMA = "e07-native-trace-4"
 NATIVE_VID = 1
 NATIVE_BONE = "Bip01_body"
 NATIVE_SPAWN = (20000, 20000, 0)
@@ -1935,6 +1936,23 @@ def native_read_sequence(name):
     return parsed, meta
 
 
+def native_render_fault():
+    """Negative control for the B-03 render-ownership gate.
+
+    OPENMT2_TESTROOM_RENDER_FAULT is empty/unset in every normal run.  The
+    selftest sets "omit:<tick>" (that update's frame is not drawn: 0 renders)
+    or "dup:<tick>" (the update's state is drawn twice: 2 renders) on the
+    native child only, to prove the fresh validator rejects both.
+    """
+    raw = os.environ.get("OPENMT2_TESTROOM_RENDER_FAULT", "")
+    if not raw:
+        return None
+    kind, _, tick = raw.partition(":")
+    if kind not in ("omit", "dup") or not tick.isdigit():
+        raise RuntimeError("native: bad OPENMT2_TESTROOM_RENDER_FAULT %r" % (raw,))
+    return (kind, int(tick))
+
+
 class NativeScene(object):
     def __init__(self, sequence, meta, distance, pitch, look_height,
                  spawn=None, map_cfg=None, map_probe=None):
@@ -1982,9 +2000,14 @@ class NativeScene(object):
         self.input = NativeInputAdapter()
         self.applied_rotation = None
         self.last_update_tick = -1
-        self.pause_frames = 0
-        self.first_update_done = False
-        self.first_update_checked = False
+        # B-03 render ownership: the tick of the update that owns the next
+        # drawn frame (set by OnUpdate, consumed by the next OnRender), the
+        # count of drawn frames no update owned, and the number of exit-only
+        # frames drawn after trace finalization.
+        self.render_owner = None
+        self.unowned_renders = 0
+        self.exit_renders = 0
+        self.render_fault = native_render_fault()
         self.tick = 0
         self.renders = 0
         self.updates = 0
@@ -1999,45 +2022,25 @@ class NativeScene(object):
 
     # --- update phase: simulation only -------------------------------------
     def OnUpdate(self):
+        """Update phase: one plan tick per call, never a frame without an update.
+
+        B-03: the fixed-step clock advances inside app.UpdateGame() once per
+        update, so there is no clock parity to compensate and no hold frame:
+        every OnUpdate either performs the next plan tick or finishes the
+        scenario.  A tick whose render was not drawn simply keeps renders 0 and
+        fails the render-ownership gate (fail closed, no compensating frame).
+        """
         if self.exit_requested:
             return
-        if (self.pending_captures
-                and self.pending_captures[0]["tick"] <= self.last_update_tick):
-            # a capture scheduled on an already-simulated tick is waiting for
-            # its render: hold the next update so the render draws exactly
-            # that update's state (the capture tick id is the update tick)
-            self.pause_frames += 1
-            return
-        if self.pause_frames:
-            # The client's custom clock advances 16/17 ms once per frame, so
-            # the update step alternates 17/16 ms by frame count.  A hold must
-            # leave that phase aligned: an odd number of held frames would
-            # flip the alternation of the next update and shift the actor
-            # (0.45 u per flipped step).  One more held frame keeps the
-            # Advance count between two updates odd, as in a normal frame.
-            odd = (self.pause_frames % 2) == 1
-            self.pause_frames = 0
-            if odd:
-                return
-        if not self.first_update_checked:
-            # Align the first update with the 17 ms half of the client's
-            # custom 16/17 ms frame clock (app.GetTime is that clock in
-            # seconds): an update sequence that starts on 16 ms puts every
-            # later update 1 ms off the golden's clip phase, which flips a
-            # discrete animation FPS bucket on moving captures.  Hold one
-            # frame if this frame's step was the 16 ms half.
-            self.first_update_checked = True
-            now_ms = float(app.GetTime()) * 1000.0
-            k = int(round(now_ms / 16.5))
-            if k > 0 and abs(now_ms - (16.0 * k + (k + 1) // 2)) < 2.0:
-                if k % 2 == 0:
-                    return
         tick = self.tick
         if tick >= len(self.plan):
-            if self.pending_captures:
-                # a capture scheduled on the last updates is still waiting
-                # for a render; do not end the loop before it is taken
-                return
+            while self.pending_captures:
+                # a capture whose render never happened is a miss, recorded
+                # before the scenario finishes (never a silent drop)
+                missed = self.pending_captures.pop(0)
+                self.capture_misses.append({"tick": missed["tick"], "id": missed["id"]})
+                print("NATIVE capture missed id=%s tick=%d"
+                      % (missed["id"], missed["tick"]))
             self.v_finish()
             return
         phase_id, phase_index, keys, camera_rotation, goto = self.plan[tick]
@@ -2101,15 +2104,19 @@ class NativeScene(object):
                                   native_r6(target[2])]},
             "offline": {"connected": connected},
             "captures": [],
+            "renders": 0,
         }
         self.trace_ticks.append(rec)
         self.rec_by_tick[tick] = rec
         self.tick += 1
         self.last_update_tick = tick
+        # this update owns the next drawn frame (B-03 render ownership)
+        self.render_owner = tick
 
     def v_finish(self):
         self.exit_requested = True
         self.exit_reason = "phases"
+        self.render_owner = None
         # exit path: release every held DIK before leaving the loop
         self.input.clear()
         self.input.sync()
@@ -2144,11 +2151,47 @@ class NativeScene(object):
 
     # --- render phase: drawing and captures only ---------------------------
     def OnRender(self):
+        """Render phase: draw the state of the last update (B-03 ownership).
+
+        The update that just ran (OnUpdate) is the ONLY owner of this frame:
+        the drawn frame increments that row's `renders` and consumes the
+        capture due at that update tick.  A frame drawn with no owning update
+        is counted in `unowned_renders` (the gate requires 0), and a frame
+        drawn after trace finalization is the single exit-only render the log
+        records as `renders = trace.renders + 1`.  Nothing is drawn or
+        compensated on behalf of an update that did not happen.
+        """
+        owner = self.render_owner
+        self.render_owner = None
+        if self.exit_requested:
+            self.renders += 1
+            self.exit_renders += 1
+            self.render_scene()
+            app.Exit()
+            return
+        if owner is None or owner < 0:
+            # a drawn frame that no update owns: recorded, never hidden
+            self.renders += 1
+            self.unowned_renders += 1
+            self.render_scene()
+            self.flush_captures()
+            return
+        rec = self.rec_by_tick.get(owner)
+        fault = self.render_fault
+        if fault is not None and fault[0] == "omit" and fault[1] == owner:
+            # negative control: this update's frame is not drawn at all
+            return
         self.renders += 1
         self.render_scene()
+        if rec is not None:
+            rec["renders"] = int(rec.get("renders", 0)) + 1
+        if fault is not None and fault[0] == "dup" and fault[1] == owner:
+            # negative control: a duplicate render of the same update state
+            self.renders += 1
+            self.render_scene()
+            if rec is not None:
+                rec["renders"] = int(rec.get("renders", 0)) + 1
         self.flush_captures()
-        if self.exit_requested:
-            app.Exit()
 
     def finish(self):
         if self.finalized:
@@ -2304,6 +2347,22 @@ def native_anim_assertions(ticks, sequence, add):
         {"min_distance": 5.0, "min_clip_advance": 0.15},
         {"phases": together}, 0.0,
         any(p["advances"] for p in together))
+
+
+def native_render_assertion(window, add):
+    """B-03: every plan tick's update owns exactly one drawn frame and no
+    frame was drawn without an owning update (scene-side assertion; the fresh
+    validator re-checks the same contract from the trace alone)."""
+    ticks = window.trace_ticks
+    bad = []
+    for rec in ticks:
+        if rec.get("renders") != 1:
+            bad.append({"tick": rec.get("index"), "renders": rec.get("renders")})
+    add("render_ownership",
+        {"renders_per_tick": 1, "renders_unowned": 0, "ticks": len(ticks)},
+        {"bad_ticks": bad[:6], "renders_unowned": window.unowned_renders,
+         "renders_total": sum(int(r.get("renders", 0)) for r in ticks)},
+        0, bool(ticks) and not bad and window.unowned_renders == 0)
 
 
 def native_finalize(window):
@@ -2487,6 +2546,7 @@ def native_finalize(window):
         }
 
     native_anim_assertions(ticks, window.sequence, add)
+    native_render_assertion(window, add)
 
     failed = [a["name"] for a in assertions if not a["pass"]]
     doc = {
@@ -2504,6 +2564,7 @@ def native_finalize(window):
         "framebuffer": [int(window.framebuffer[0]), int(window.framebuffer[1])],
         "counts": {"ticks": len(ticks), "plan": len(window.plan),
                    "updates": window.updates, "renders": window.renders,
+                   "renders_unowned": window.unowned_renders,
                    "captures": window.captures,
                    "captures_requested": window.captures_requested,
                    "captures_completed": window.captures,
@@ -2869,6 +2930,7 @@ def native_map_finalize(window):
         }
 
     native_anim_assertions(ticks, window.sequence, add)
+    native_render_assertion(window, add)
 
     failed = [a["name"] for a in assertions if not a["pass"]]
     doc = {
@@ -2893,6 +2955,7 @@ def native_map_finalize(window):
         "framebuffer": [int(window.framebuffer[0]), int(window.framebuffer[1])],
         "counts": {"ticks": len(ticks), "plan": len(window.plan),
                    "updates": window.updates, "renders": window.renders,
+                   "renders_unowned": window.unowned_renders,
                    "captures": window.captures,
                    "captures_requested": window.captures_requested,
                    "captures_completed": window.captures,
@@ -2938,8 +3001,49 @@ def native_render_scene():
     grp.SetInterfaceRenderState()
 
 
-def native_boot_actor(spawn):
-    """Race/model/motion registration and the single actor instance."""
+class NativeActorGuard(object):
+    """B-02: teardown ownership covering CreateInstance.
+
+    `created_now` is called by native_boot_actor immediately after the engine
+    CreateInstance call returns and BEFORE any other bootstrap step, so the
+    actor is owned from the moment it exists.  `release` is idempotent: it
+    releases held input first (while the character/text-tail systems are still
+    alive) and then deletes the instance exactly once, printing the teardown
+    record ("NATIVE teardown created=.. deleted=.. has_after=..") for the
+    negative-control assertions.
+    """
+
+    def __init__(self):
+        self.created = False
+        self.deleted = 0
+
+    def created_now(self):
+        self.created = True
+
+    def release(self, scene=None):
+        if scene is not None:
+            try:
+                scene.input.clear()
+                scene.input.sync()
+            except Exception:
+                pass
+        if self.created and self.deleted == 0:
+            charmod.DeleteInstance(NATIVE_VID)
+            self.deleted = 1
+        print("NATIVE teardown created=%d deleted=%d has_after=%d"
+              % (1 if self.created else 0, self.deleted,
+                 int(charmod.HasInstance(NATIVE_VID))))
+
+
+def native_boot_actor(spawn, on_created=None):
+    """Race/model/motion registration and the single actor instance.
+
+    `on_created` is invoked right after charmod.CreateInstance returns, before
+    SelectInstance and the position/facing setup, so the caller's teardown
+    guard covers the whole partial-bootstrap window (B-02).
+    OPENMT2_E07_FAIL_AFTER_CREATE="after_create"|"after_select" is the
+    negative-control failure injection: the actor must still be deleted.
+    """
     chrmgr.CreateRace(0)
     chrmgr.SelectRace(0)
     chrmgr.LoadLocalRaceData(NATIVE_MSM)
@@ -2951,25 +3055,19 @@ def native_boot_actor(spawn):
     chrmgr.RegisterMotionData(charmod.MOTION_MODE_GENERAL, charmod.MOTION_RUN,
                               NATIVE_ENV[2][1], 100)
     charmod.CreateInstance(NATIVE_VID, {})
+    if on_created is not None:
+        on_created()
+    fault = os.environ.get("OPENMT2_E07_FAIL_AFTER_CREATE", "")
+    if fault == "after_create":
+        raise RuntimeError("native: injected failure right after CreateInstance")
     if not charmod.HasInstance(NATIVE_VID):
         raise RuntimeError("native: actor %d was not created" % NATIVE_VID)
     charmod.SelectInstance(NATIVE_VID)
+    if fault == "after_select":
+        raise RuntimeError("native: injected failure right after SelectInstance")
     charmod.SetPixelPosition(spawn[0], spawn[1], spawn[2])
     charmod.SetDirection(charmod.DIR_NORTH)
     player.SetMainCharacterIndex(NATIVE_VID)
-
-
-def native_release_input(scene):
-    """Exit/error path: release every held DIK, then drop the actor while the
-    character and text-tail systems are still alive (CPythonApplication::Destroy
-    frees the text tails before the character instances, and an instance still
-    holding a tail entry crashes in that order)."""
-    try:
-        scene.input.clear()
-        scene.input.sync()
-    except Exception:
-        pass
-    charmod.DeleteInstance(NATIVE_VID)
 
 
 def native_run():
@@ -2999,11 +3097,14 @@ def native_run():
                                 native_r6(background.GetHeight(float(probe[0]),
                                                                float(probe[1])))]
         print("NATIVE map name=%s probes=%s" % (map_cfg["name"], str(map_probe)))
-    native_boot_actor(spawn)
+    guard = NativeActorGuard()
     scene = None
     try:
-        # B-02 cleanup ownership: everything after actor creation, including
-        # bootstrap exceptions before app.Loop, runs under this finally.
+        # B-02 cleanup ownership: the guard records the actor immediately
+        # after CreateInstance (created_now) and every path after that,
+        # including a failure in SelectInstance or the camera/window setup
+        # before app.Loop, runs through this finally.
+        native_boot_actor(spawn, on_created=guard.created_now)
         cam_cfg = sequence.get("camera", {})
         distance = float(cam_cfg.get("distance", 700.0))
         pitch = float(cam_cfg.get("pitch", 24.0))
@@ -3026,11 +3127,10 @@ def native_run():
                                % (str(win), NATIVE_SCREEN_W, NATIVE_SCREEN_H))
         app.Loop()
     finally:
-        if scene is not None:
-            native_release_input(scene)
-        else:
-            # actor exists but its scene (and input adapter) was never built
-            charmod.DeleteInstance(NATIVE_VID)
+        guard.release(scene)
+    if guard.created and guard.deleted != 1:
+        raise RuntimeError("native: actor teardown did not delete exactly once (deleted=%d)"
+                           % guard.deleted)
     print("NATIVE done ticks=%d renders=%d updates=%d captures=%d requested=%d "
           "completed=%d missed=%d reason=%s"
           % (scene.tick, scene.renders, scene.updates, scene.captures,
@@ -3180,9 +3280,11 @@ def native_interactive_run():
     import background
     background.Initialize()
     background.LoadMap(str(map_name), spawn[0], spawn[1], 0.0)
-    native_boot_actor(spawn)
+    guard = NativeActorGuard()
     scene = None
     try:
+        # B-02: teardown ownership starts at CreateInstance (guard.created_now)
+        native_boot_actor(spawn, on_created=guard.created_now)
         app.SetCamera(NATIVE_LIVE_DISTANCE, NATIVE_LIVE_PITCH, 0.0,
                       NATIVE_LIVE_HEIGHT)
         scene = NativeLiveScene(NATIVE_LIVE_DISTANCE, NATIVE_LIVE_PITCH,
@@ -3199,10 +3301,10 @@ def native_interactive_run():
               % (NATIVE_VID, map_name, str(spawn), E07_TICKS, E07_SHOT or "-"))
         app.Loop()
     finally:
-        if scene is not None:
-            native_release_input(scene)
-        else:
-            charmod.DeleteInstance(NATIVE_VID)
+        guard.release(scene)
+    if guard.created and guard.deleted != 1:
+        raise RuntimeError("native live: actor teardown did not delete exactly once (deleted=%d)"
+                           % guard.deleted)
     print("NATIVE live done ticks=%d renders=%d updates=%d captures=%d "
           "requested=%d completed=%d reason=%s key_events=%d focus_lost=%d"
           % (scene.tick, scene.renders, scene.updates, scene.captures,
@@ -3214,32 +3316,63 @@ def native_interactive_run():
 def native_probe():
     """P3-1/R10 S3c probe (N-06 getter bounds + B-02 adapter alias stub).
 
-    Boots the native actor without a sequence.  Before any UpdateGame/Deform
-    it asks chr.GetBonePosition for the not-yet-posed bone, a large model
-    index, a negative model index and an unknown bone name (all must return
-    None: never an assert, an out-of-bounds read or a crash); after one
-    UpdateGame + Deform the valid call returns a 3-float pose.  It then
-    drives NativeInputAdapter against a recording stub: W down, Up down, W up
-    must keep the logical "up" action held (no engine write) and only the Up
-    release stops it.  Prints "NATIVE probe ..." and exits nonzero (script
-    exception) on any mismatch.
+    Boots the native actor without a sequence.  N-06 getter contract probe:
+    before any UpdateGame/Deform chr.GetBonePosition returns the engine's
+    initialized zero pose (0, 0, 0), not None; 99, -1, unknown bone, 2**31,
+    2**32, -2**32 and a missing bone name return None (2**32 must not alias
+    model 0 after Deform); float/None/string/bool arguments and missing
+    arguments raise TypeError and leave no pending exception (a valid call
+    still works right after); after one UpdateGame + Deform the valid call
+    returns a 3-float pose.  It then drives NativeInputAdapter against a
+    recording stub: W down, Up down, W up must keep the logical "up" action
+    held (no engine write) and only the Up release stops it.  The actor is
+    torn down by the guard; prints "NATIVE probe ..." and exits nonzero
+    (script exception) on any mismatch.
     """
     spawn = NATIVE_SPAWN
     app.Create("OpenMT2 Testroom Native Probe", NATIVE_SCREEN_W, NATIVE_SCREEN_H, 1)
     wndMgr.SetScreenSize(NATIVE_SCREEN_W, NATIVE_SCREEN_H)
     result = {}
-    created = False
+
+    def call_type(args):
+        # ("value", v) or ("typeerror", None); a pending exception would show
+        # up as SystemError on the next call and fail the probe
+        try:
+            return ("value", charmod.GetBonePosition(*args))
+        except TypeError:
+            return ("typeerror", None)
+
+    guard = NativeActorGuard()
     try:
-        native_boot_actor(spawn)
-        created = True
+        native_boot_actor(spawn, on_created=guard.created_now)
         result["before_deform"] = charmod.GetBonePosition(NATIVE_VID, 0, NATIVE_BONE)
         result["large_model"] = charmod.GetBonePosition(NATIVE_VID, 99, NATIVE_BONE)
         result["negative_model"] = charmod.GetBonePosition(NATIVE_VID, -1, NATIVE_BONE)
         result["missing_bone"] = charmod.GetBonePosition(NATIVE_VID, 0, "NoSuchBone")
+        result["alias_pre"] = charmod.GetBonePosition(NATIVE_VID, 2 ** 32, NATIVE_BONE)
+        result["alias_neg_pre"] = charmod.GetBonePosition(NATIVE_VID, -(2 ** 32), NATIVE_BONE)
         app.UpdateGame()
         charmod.Deform()
         posed = charmod.GetBonePosition(NATIVE_VID, 0, NATIVE_BONE)
         result["posed"] = posed
+        # N-06: after Deform model 0 returns a pose, so an aliased 2**32 would
+        # be visible as a tuple instead of None; 2**31 and -2**32 likewise.
+        result["alias_post"] = charmod.GetBonePosition(NATIVE_VID, 2 ** 32, NATIVE_BONE)
+        result["alias_neg_post"] = charmod.GetBonePosition(NATIVE_VID, -(2 ** 32), NATIVE_BONE)
+        result["int_max_plus"] = charmod.GetBonePosition(NATIVE_VID, 2 ** 31, NATIVE_BONE)
+        # wrong types raise TypeError and leave no pending exception
+        bad_types = [("float_model", (NATIVE_VID, 0.5, NATIVE_BONE)),
+                     ("float_vid", (0.5, 0, NATIVE_BONE)),
+                     ("none_model", (NATIVE_VID, None, NATIVE_BONE)),
+                     ("string_model", (NATIVE_VID, "0", NATIVE_BONE)),
+                     ("bool_model", (NATIVE_VID, True, NATIVE_BONE)),
+                     ("int_bone", (NATIVE_VID, 0, 7)),
+                     ("missing_args", (NATIVE_VID, 0))]
+        result["bad_types"] = []
+        for label, args in bad_types:
+            kind, _value = call_type(args)
+            result["bad_types"].append([label, kind])
+        result["after_type_errors"] = charmod.GetBonePosition(NATIVE_VID, 0, NATIVE_BONE)
 
         class _Recorder(object):
             def __init__(self):
@@ -3266,30 +3399,41 @@ def native_probe():
         result["held_after_w_up"] = after_w_up
         result["stub_log"] = rec.log
     finally:
-        if created:
-            charmod.DeleteInstance(NATIVE_VID)
+        guard.release(None)
     posed_ok = (isinstance(posed, (list, tuple)) and len(posed) == 3
                 and all(isinstance(v, (int, float)) for v in posed))
     alias_ok = (edges == [[["up", 1]], [], [], [["up", 0]], []]
                 and after_w_up == ["up"]
                 and rec.log == [[int(app.DIK_W), 1], [int(app.DIK_UP), 1],
                                 [int(app.DIK_W), 0], [int(app.DIK_UP), 0]])
-    # "no pose" before any UpdateGame/Deform: the engine world pose is
-    # zero-initialised at creation, so the defined result is either None (no
-    # matrix) or the zero triple; never an assert or an out-of-bounds read.
+    # N-06 contract: before any UpdateGame/Deform the engine's initialized
+    # (0, 0, 0) pose is returned (not None), never an assert or OOB read.
     before = result["before_deform"]
-    before_ok = (before is None
-                 or (isinstance(before, (list, tuple)) and len(before) == 3
-                     and all(abs(float(v)) < 1e-6 for v in before)))
-    ok = (before_ok and result["large_model"] is None
-          and result["negative_model"] is None and result["missing_bone"] is None
-          and posed_ok and alias_ok)
+    before_ok = (isinstance(before, (list, tuple)) and len(before) == 3
+                 and all(isinstance(v, (int, float)) and abs(float(v)) < 1e-6
+                         for v in before))
+    rejected = ("large_model", "negative_model", "missing_bone",
+                "alias_pre", "alias_neg_pre", "alias_post", "alias_neg_post",
+                "int_max_plus")
+    rejected_ok = all(result[k] is None for k in rejected)
+    types_ok = all(kind == "typeerror" for _label, kind in result["bad_types"])
+    after_ok = (isinstance(result["after_type_errors"], (list, tuple))
+                and len(result["after_type_errors"]) == 3)
+    teardown_ok = bool(guard.created) and guard.deleted == 1
+    ok = (before_ok and rejected_ok and types_ok and after_ok and posed_ok
+          and alias_ok and teardown_ok)
     print("NATIVE probe before_deform=%s large_model=%s negative_model=%s "
-          "missing_bone=%s posed=%s edges=%s held_after_w_up=%s alias_ok=%d ok=%d"
+          "missing_bone=%s alias_2p32_pre=%s alias_2p32_post=%s alias_neg_post=%s "
+          "int_max_plus=%s bad_types=%s after_type_errors=%s posed=%s edges=%s "
+          "held_after_w_up=%s alias_ok=%d types_ok=%d teardown_ok=%d ok=%d"
           % (str(result["before_deform"]), str(result["large_model"]),
              str(result["negative_model"]), str(result["missing_bone"]),
+             str(result["alias_pre"]), str(result["alias_post"]),
+             str(result["alias_neg_post"]), str(result["int_max_plus"]),
+             str(result["bad_types"]), str(result["after_type_errors"]),
              str(result["posed"]), str(result["edges"]),
-             str(result["held_after_w_up"]), 1 if alias_ok else 0, 1 if ok else 0))
+             str(result["held_after_w_up"]), 1 if alias_ok else 0,
+             1 if types_ok else 0, 1 if teardown_ok else 0, 1 if ok else 0))
     if not ok:
         raise RuntimeError("NATIVE probe failed")
     app.Exit()
