@@ -27,15 +27,15 @@ default selection stays the legacy 13 non-native scenarios):
 
 | Repo | Branch | Head |
 |---|---|---|
-| testroom (this repo) | `p3/r10-native-evidence-gate` | `@@TESTROOM_SHA@@` |
-| client | `p3/testroom-native-hardening` | `@@CLIENT_SHA@@` |
+| testroom (this repo) | `p3/r10-native-evidence-gate` | `ce1e866eca19f4815f34b0672ba2a85a19c3c35f` |
+| client | `p3/testroom-native-hardening` | `73f19c2e79ff1eae5e64f57adef206533b00a73f` |
 | neoeter | `integration/native-clients-20261229` | `87331ad7b1bd690239c63c690394ca3e48f174c1` |
 | neoeter-python | `integration/native-clients-20261229` | `df059d7152174a46f425c6b6bd82f1d01471fe7c` |
 | neoeter-dotnet | `integration/native-clients-20261229` | `a552e94f9770b72cc88782763a035ebd006094bc` |
 
 Client binaries built with the devkit image from the client head worktree,
 stored under `work/phase3-p31/` (canonical `builds/` untouched): sha256
-GL `@@BIN_GL@@`, VK `@@BIN_VK@@`, GLES `@@BIN_GLES@@`.
+GL `98bb1e02dda17890e08e79a45eb73daf5d5aacab412172b009c4a842e4b88a6e`, VK `d907393fffe0b548a6d8f1c3bc93c60017fa7f9e7e3b0137423325188a92d2f2`, GLES `bd41c15b66040bcce50a623c2966b15924f882b78578a0ce07c640039b31eae6`.
 On this tuple: native 3 scenarios GL+VK+GLES 3/3 each with goldens matched and
 byte-identical traces; legacy default 13/13 on GL; selftest (including the new
 tamper cases and the native probe) rc=0; frozen-clip negative red with the
