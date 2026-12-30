@@ -3,10 +3,12 @@
 This repository is the harness side of the permanent offline testroom: the
 synthetic scenario pack, the golden-image driver, the negative-control
 selftests (`selftest`, `selftest-c3`), the headless CI scripts, the interactive
-3C launcher (`run_testroom_3c.sh`, `--replay`, `--ticks`) and the thirteen
-golden PNGs (nine E06 + four E07 3C). The consolidated suite is 13 scenarios
-(9 E06 + 4 E07 3C) per backend = 39 runs across GL/VK/GLES, driven by the
-automated driver and the headless CI path. The
+3C launcher (`run_testroom_3c.sh`, `--native`, `--replay`, `--ticks`) and the
+sixteen golden PNGs (nine E06 + four E07 3C + three native opt-in). The
+consolidated default suite is 13 scenarios (9 E06 + 4 E07 3C) per backend =
+39 runs across GL/VK/GLES, driven by the automated driver and the headless CI
+path; the three native scenarios (`c3_native_move`, `c3_native_map`,
+`c3_native_map_open`) are opt-in and run only when named explicitly. The
 client and engine changes it exercises are published as branches on the
 Okazakee forks of the OpenMT2 repositories (no pull requests opened, upstream
 untouched).
@@ -100,7 +102,7 @@ The scripts assume the usual `openmt2` workspace layout rooted at
 ```
 $ROOT/src/{client,neoeter-gl,neoeter-vk,neoeter-gles,neoeter-python}
 $ROOT/projects/e06-testroom        # this repository
-$ROOT/test-results/e06-golden      # the 13 PNGs from goldens/ (nine E06 + four E07 3C)
+$ROOT/test-results/e06-golden      # the 16 PNGs from goldens/ (nine E06 + four E07 3C + three native opt-in)
 $ROOT/builds/{client-dotnet-scripting,client-vk,client-gles,devkit-dist/runtime}
 ```
 
@@ -109,7 +111,7 @@ ROOT="$HOME/openmt2"
 mkdir -p "$ROOT"/{src,projects,test-results/e06-golden,builds/devkit-dist/runtime}
 git clone https://github.com/Okazakee/openmt2-testroom.git "$ROOT/projects/e06-testroom"
 cp "$ROOT"/projects/e06-testroom/goldens/*.png "$ROOT/test-results/e06-golden/"
-(cd "$ROOT/test-results/e06-golden" && sha256sum -c "$ROOT/projects/e06-testroom/goldens/SHA256SUMS")  # 13/13 OK
+(cd "$ROOT/test-results/e06-golden" && sha256sum -c "$ROOT/projects/e06-testroom/goldens/SHA256SUMS")  # 16/16 OK
 ```
 
 The pack ships two byte-identical index files, `pack/Index` and
@@ -405,8 +407,7 @@ The synthetic outdoor map fixtures (`pack/testroom/map`, `map_open`,
 `pack/testroom/textureset/`) are generated and checked by
 `tools/make_map_tile.py` (`--check`). The native map witnesses are not in
 the default 13-scenario selection; run them explicitly with
-`--scenarios "c3_native_map c3_native_map_open"` (and `c3_native_move`
-for the step-1 witness).
+`--scenarios "c3_native_move c3_native_map c3_native_map_open"`.
 
 The four automated scenarios run in the normal CI selection (13 scenarios per
 backend; driver inside the pinned headless image with a private Xvfb). The
@@ -415,10 +416,39 @@ wrapper defaults are still the E06 ones (`SCENARIOS` of
 `test-results/e06-golden` with the nine E06 PNGs), and the canonical E06
 binaries have no `grpThing.GetPosition/GetRotation`, so the 13-scenario
 selection **requires** the overrides below: `E06_BUILD` (an E07 build),
-`E06_RUN_DIR` and `E06_GOLDEN_DIR=<harness>/goldens` (all 13 goldens).
+`E06_RUN_DIR` and `E06_GOLDEN_DIR=<harness>/goldens` (all 16 goldens;
+the default selection uses 13 of them).
 Without `E06_GOLDEN_DIR` the run aborts in preflight with
 `no golden for 'c3_move'`; without `E06_BUILD` the c3 scenarios fail the
 `actor_transform_getter` assertion.
+
+Pinned one-shot recipe for the three native scenarios on a branch worktree
+(explicit overrides: the wrapper otherwise reads the default checkout, the
+external `test-results/e06-golden` directory and the legacy build, not the
+branch being read):
+
+```bash
+ROOT="${OPENMT2_ROOT:-$HOME/openmt2}"
+HARNESS="$ROOT/worktrees/<branch>"          # e.g. r10-s3a
+E06_HARNESS="$HARNESS" \
+E06_BUILD="$ROOT/work/native-20261229/bins/openmt2-gl" \
+E06_GOLDEN_DIR="$HARNESS/goldens" \
+E06_RUN_DIR="$ROOT/test-results/<run>" \
+  bash "$HARNESS/ci/e06_ci_headless.sh" gl --run-only \
+    --scenarios "c3_native_move c3_native_map c3_native_map_open"
+# vk/gles: --backend vk|gles with the matching binary (VK native ~30-60 s each)
+```
+
+Pack manifest modes: `pack/testroom/manifest` (`version = 1`) carries the
+committed sequence list on its `sequences = ...` line. That is the current
+mode: the driver refuses a scenario whose sequence is not listed or whose
+sha256 does not match `ci/pack.SHA256SUMS`. Older manifests from before the
+replay sequences (no `sequences` line, or a subset) are refused by the replay
+driver; add the sequence name to the manifest and the checksum entry in the
+same commit as the JSON. The single-scenario E06 mode (`OPENMT2_E07_MODE`
+unset) does not read the sequences line. Native trace schema is
+`e07-native-trace-2` (one row per update, `key_edges`, `goto_dispatch`);
+schema-1 traces from the archived spike still validate.
 
 ```bash
 # all 13 scenarios (9 E06 + 4 c3) on each backend: 39/39.

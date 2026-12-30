@@ -24,6 +24,10 @@
 #   --replay SEQUENCE      run a committed sequence from
 #                          pack/testroom/sequences/<SEQUENCE> instead of the
 #                          manual scene (no HUD, fixed tick, exits by itself)
+#   --native               native 3C scene (native movement/camera on the
+#                          synthetic map, WASD/arrows + shift, mouse drag
+#                          orbit, Esc quit); the legacy interactive scene
+#                          stays the default when --native is not given
 #   --ticks N              bounded interactive smoke: exit after N ticks
 #   --shot NAME.tga        with --ticks: capture on the last tick
 #   --print-env            print the staged paths/environment and exit
@@ -34,6 +38,9 @@
 #   mouse     hold the left button and drag        orbit (hover never orbits)
 #   Q / E     rotate the camera                    R / F   pitch
 #   + / -     zoom in / out                        Esc     quit
+#
+# Controls (--native mode): W A S D / arrows move relative to the camera yaw,
+#   Shift run, mouse drag orbit (pitch + yaw), Esc quit.
 #
 # Requirements: a display session (WAYLAND_DISPLAY or DISPLAY), the devkit
 # runtime libraries and the embedded CPython 2.7 stdlib next to the binary.
@@ -64,10 +71,11 @@ while [ $# -gt 0 ]; do
     --stdlib) STDLIB=${2:?}; shift 2 ;;
     --run-dir) RUN_DIR=${2:?}; shift 2 ;;
     --replay) MODE=replay; SEQUENCE=${2:?}; shift 2 ;;
+    --native) MODE=native-interactive; shift ;;
     --ticks) TICKS=${2:?}; shift 2 ;;
     --shot) SHOT=${2:?}; shift 2 ;;
     --print-env) PRINT_ONLY=1; shift ;;
-    -h|--help) sed -n '2,41p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,50p' "$0"; exit 0 ;;
     *) echo "run_testroom_3c: unknown option $1 (try --help)" >&2; exit 2 ;;
   esac
 done
@@ -96,6 +104,10 @@ if [ "$MODE" = replay ]; then
   [ -n "$SEQUENCE" ] || die "--replay needs a sequence name"
   [ -f "$HARNESS/pack/testroom/sequences/$SEQUENCE" ] || \
     die "sequence not found: $HARNESS/pack/testroom/sequences/$SEQUENCE"
+fi
+if [ "$MODE" = native-interactive ]; then
+  [ -d "$HARNESS/pack/testroom/map" ] || \
+    die "native map fixture not found: $HARNESS/pack/testroom/map"
 fi
 if [ -f "$HARNESS/ci/pack.SHA256SUMS" ]; then
   ( cd "$HARNESS/pack" && sha256sum -c --quiet "$HARNESS/ci/pack.SHA256SUMS" ) \

@@ -1820,7 +1820,13 @@ def run_c3(name, accept=False, candidate=False):
 # ===========================================================================
 NATIVE_SCENARIOS = ["c3_native_move", "c3_native_map", "c3_native_map_open"]
 NATIVE_SEQUENCE_SCHEMA = "e07-native-replay-1"
-NATIVE_TRACE_SCHEMA = "e07-native-trace-1"
+# trace schema 2 = the update/render split (one trace row per OnUpdate, key
+# edges and goto dispatches logged and bound to the plan).  Schema 1 traces
+# (the archived spike evidence) stay valid read-only: the legacy fields are
+# still bound, the schema-2-only fields are optional there.
+NATIVE_TRACE_SCHEMA = "e07-native-trace-2"
+NATIVE_TRACE_SCHEMAS = ("e07-native-trace-1", "e07-native-trace-2")
+NATIVE_FRAME_SIZE = [1024, 768]
 NATIVE_SCENE_ASSERTIONS = [
     "framebuffer_dims", "actor_vid_present", "spawn_position",
     "idle_stationary", "hold_a_advances", "release_a_stops",
@@ -1830,6 +1836,9 @@ NATIVE_SCENE_ASSERTIONS = [
 ]
 # P3-1/R10 step 2: synthetic one-tile outdoor map witnesses (plateau height,
 # ATTRIBUTE_BLOCK wall on/off, free-floor hold/release, turn-away, goto).
+# camera_target_follows_actor and camera_relative_steer are re-evaluated from
+# the trace below; they are not listed here so the archived schema-1 spike
+# traces (which predate them) still validate as scene-assertion complete.
 NATIVE_MAP_SCENE_ASSERTIONS = [
     "framebuffer_dims", "actor_vid_present", "spawn_position",
     "map_height_probes", "idle_stationary", "plateau_height_on_actor",
@@ -1846,6 +1855,71 @@ def native_plan(sequence):
     for phase in sequence["phases"]:
         plan.extend([phase["id"]] * phase["ticks"])
     return plan
+
+
+def native_plan_rows(sequence):
+    """One row per plan tick: phase, keys, camera rotation, goto dispatch."""
+    rows = []
+    for phase_index in range(len(sequence["phases"])):
+        phase = sequence["phases"][phase_index]
+        goto = phase.get("goto")
+        if goto is not None:
+            goto = [int(goto[0]), int(goto[1])]
+        keys = [str(k) for k in phase.get("keys", [])]
+        for offset in range(int(phase["ticks"])):
+            rows.append({
+                "phase": str(phase["id"]),
+                "phase_index": phase_index,
+                "keys": keys,
+                "rotation": float(phase.get("camera_rotation", 0.0)),
+                "goto": goto,
+                # the goto is dispatched on the first update of its phase
+                "goto_dispatch": goto if (goto is not None and offset == 0) else None,
+            })
+    return rows
+
+
+def native_expected_edges(prev_keys, keys):
+    """Adapter edges for a held-set change: releases first, then presses."""
+    edges = []
+    for name in prev_keys:
+        if name not in keys:
+            edges.append([name, 0])
+    for name in keys:
+        if name not in prev_keys:
+            edges.append([name, 1])
+    return edges
+
+
+def native_expected_goto(sequence):
+    """The single goto dispatch the plan authorises (or None)."""
+    calls = []
+    for phase_index in range(len(sequence["phases"])):
+        phase = sequence["phases"][phase_index]
+        goto = phase.get("goto")
+        if goto is None:
+            continue
+        tick = sum(int(p["ticks"]) for p in sequence["phases"][:phase_index])
+        calls.append({"tick": tick, "phase": str(phase["id"]),
+                      "dest": [int(goto[0]), int(goto[1])]})
+    return calls
+
+
+def native_expected_captures(sequence):
+    captures = []
+    for entry in sequence.get("captures", []):
+        captures.append({"tick": int(entry["tick"]), "id": str(entry["id"]),
+                         "name": str(entry["name"])})
+    return captures
+
+
+def native_is_number(value):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(float(value)))
+
+
+def native_is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def native_phase_rows(ticks, sequence, phase_id):
@@ -1910,11 +1984,22 @@ def native_frame_diff(a_png, b_png, tol=8):
 
 
 def validate_native_trace(doc, name, sequence, seq_sha):
+    """Schema, identity and the plan-bound replay contract (N-02).
+
+    Every logged input/capture/dispatch field the driver later reasons about
+    is bound here to the committed sequence plan: key states and key edges,
+    goto dispatches and destination, capture ids/ticks/names.  Schema-1
+    traces (the archived spike evidence) are validated on the fields they
+    carry; schema-2 traces must carry key_edges and goto_dispatch too.
+    """
     problems = []
     if not isinstance(doc, dict):
         return ["trace is not a JSON object"]
-    if doc.get("schema") != NATIVE_TRACE_SCHEMA:
-        problems.append("trace schema %r is not %r" % (doc.get("schema"), NATIVE_TRACE_SCHEMA))
+    schema = doc.get("schema")
+    if schema not in NATIVE_TRACE_SCHEMAS:
+        problems.append("trace schema %r is not one of %r"
+                        % (schema, list(NATIVE_TRACE_SCHEMAS)))
+    strict = (schema == "e07-native-trace-2")
     if doc.get("scenario") != name:
         problems.append("trace scenario %r is not %r" % (doc.get("scenario"), name))
     meta = doc.get("sequence") or {}
@@ -1922,41 +2007,152 @@ def validate_native_trace(doc, name, sequence, seq_sha):
         problems.append("trace sequence sha256 %r does not match the committed sequence"
                         % (meta.get("sha256"),))
     c3_scan_forbidden(doc, problems)
-    plan = native_plan(sequence)
+    rows = native_plan_rows(sequence)
     ticks = doc.get("ticks")
     if not isinstance(ticks, list):
         problems.append("trace ticks is not a list")
         return problems
-    if len(ticks) != len(plan):
-        problems.append("trace has %d ticks, the sequence plan has %d" % (len(ticks), len(plan)))
+    if len(ticks) != len(rows):
+        problems.append("trace has %d ticks, the sequence plan has %d"
+                        % (len(ticks), len(rows)))
+    expected_caps = native_expected_captures(sequence)
+    caps_by_tick = {}
+    seen_plan_ids = {}
+    for cap in expected_caps:
+        if cap["id"] in seen_plan_ids:
+            problems.append("sequence capture id %r is used twice" % cap["id"])
+        seen_plan_ids[cap["id"]] = True
+        caps_by_tick.setdefault(cap["tick"], []).append(
+            {"id": cap["id"], "name": cap["name"]})
+    prev_time = None
+    prev_keys = []
     for index, rec in enumerate(ticks):
         if not isinstance(rec, dict):
             problems.append("tick %d is not an object" % index)
             continue
-        if rec.get("index") != index:
+        if not native_is_int(rec.get("index")) or rec.get("index") != index:
             problems.append("tick %d declares index %r" % (index, rec.get("index")))
-        if index < len(plan) and rec.get("phase") != plan[index]:
-            problems.append("tick %d phase %r is not %r" % (index, rec.get("phase"), plan[index]))
+        plan = rows[index] if index < len(rows) else None
+        if plan is not None:
+            if rec.get("phase") != plan["phase"]:
+                problems.append("tick %d phase %r is not %r"
+                                % (index, rec.get("phase"), plan["phase"]))
+            if rec.get("key_state") != plan["keys"]:
+                problems.append("tick %d key_state %r is not the plan keys %r"
+                                % (index, rec.get("key_state"), plan["keys"]))
+            if strict or "key_edges" in rec:
+                want_edges = native_expected_edges(prev_keys, plan["keys"])
+                if rec.get("key_edges") != want_edges:
+                    problems.append("tick %d key_edges %r are not the plan edges %r"
+                                    % (index, rec.get("key_edges"), want_edges))
+            if strict or "goto_dispatch" in rec:
+                if rec.get("goto_dispatch") != plan["goto_dispatch"]:
+                    problems.append("tick %d goto_dispatch %r is not the plan dispatch %r"
+                                    % (index, rec.get("goto_dispatch"),
+                                       plan["goto_dispatch"]))
+            prev_keys = plan["keys"]
         actor = rec.get("actor")
         if not isinstance(actor, dict):
             problems.append("tick %d has no actor record" % index)
         else:
-            for key in ("vid", "has", "x", "y", "z", "yaw"):
-                if key not in actor:
-                    problems.append("tick %d actor has no %s" % (index, key))
+            if not native_is_int(actor.get("vid")) or not native_is_int(actor.get("has")):
+                problems.append("tick %d actor vid/has is not an integer" % index)
+            for key in ("x", "y", "z", "yaw"):
+                if not native_is_number(actor.get(key)):
+                    problems.append("tick %d actor %s is not a finite number (%r)"
+                                    % (index, key, actor.get(key)))
         camera = rec.get("camera")
         if not isinstance(camera, dict):
             problems.append("tick %d has no camera record" % index)
         else:
             for key, size in (("params", 4), ("eye", 3), ("target", 3)):
                 value = camera.get(key)
-                if not isinstance(value, list) or len(value) != size:
-                    problems.append("tick %d camera.%s is not a %d-list" % (index, key, size))
-        if not isinstance(rec.get("engine_time"), (int, float)):
-            problems.append("tick %d has no engine_time" % index)
+                if (not isinstance(value, list) or len(value) != size
+                        or not all(native_is_number(v) for v in value)):
+                    problems.append("tick %d camera.%s is not a finite %d-list"
+                                    % (index, key, size))
+        etime = rec.get("engine_time")
+        if not native_is_number(etime):
+            problems.append("tick %d engine_time is not a finite number (%r)"
+                            % (index, etime))
+        else:
+            if prev_time is not None and etime < prev_time:
+                problems.append("tick %d engine_time %r goes backwards" % (index, etime))
+            prev_time = etime
         offline = rec.get("offline")
-        if not isinstance(offline, dict) or not isinstance(offline.get("connected"), int):
-            problems.append("tick %d has no offline.connected" % index)
+        if not isinstance(offline, dict) or not native_is_int(offline.get("connected")):
+            problems.append("tick %d has no offline.connected integer" % index)
+        caps = rec.get("captures")
+        if not isinstance(caps, list):
+            problems.append("tick %d captures is not a list" % index)
+        else:
+            got = []
+            for entry in caps:
+                if not isinstance(entry, dict):
+                    problems.append("tick %d capture entry is not an object" % index)
+                    continue
+                got.append({"id": entry.get("id"), "name": entry.get("name")})
+            want = caps_by_tick.get(index, [])
+            if got != want:
+                problems.append("tick %d captures %r are not the plan captures %r"
+                                % (index, got, want))
+    want_goto = native_expected_goto(sequence)
+    doc_goto = doc.get("goto")
+    if doc_goto is None:
+        if want_goto:
+            problems.append("trace has no goto record; the plan dispatches %r"
+                            % (want_goto,))
+    elif not isinstance(doc_goto, list):
+        problems.append("trace goto is not a list")
+    else:
+        got_goto = []
+        for entry in doc_goto:
+            if not isinstance(entry, dict):
+                problems.append("trace goto entry %r is not an object" % (entry,))
+                continue
+            dest = entry.get("dest")
+            if (not isinstance(dest, list) or len(dest) != 2
+                    or not all(native_is_int(v) for v in dest)):
+                problems.append("trace goto dest %r is not [x, y] integers" % (dest,))
+                continue
+            if not native_is_int(entry.get("tick")):
+                problems.append("trace goto tick %r is not an integer"
+                                % (entry.get("tick"),))
+                continue
+            got_goto.append({"tick": entry.get("tick"), "phase": entry.get("phase"),
+                             "dest": list(dest)})
+        if got_goto != want_goto:
+            problems.append("trace goto dispatches %r are not the plan dispatches %r"
+                            % (got_goto, want_goto))
+    doc_caps = doc.get("captures")
+    if not isinstance(doc_caps, list):
+        problems.append("trace captures is not a list")
+    else:
+        got = []
+        seen_ids = {}
+        for entry in doc_caps:
+            if not isinstance(entry, dict):
+                problems.append("trace capture entry %r is not an object" % (entry,))
+                continue
+            if not native_is_int(entry.get("tick")):
+                problems.append("trace capture tick %r is not an integer"
+                                % (entry.get("tick"),))
+                continue
+            got.append({"tick": entry["tick"], "id": entry.get("id"),
+                        "name": entry.get("name")})
+            if entry.get("id") in seen_ids:
+                problems.append("trace capture id %r appears twice" % (entry.get("id"),))
+            seen_ids[entry.get("id")] = True
+        if got != expected_caps:
+            problems.append("trace captures %r are not the plan captures %r"
+                            % (got, expected_caps))
+        if len(doc_caps) != len(expected_caps):
+            problems.append("trace has %d captures, the plan has %d"
+                            % (len(doc_caps), len(expected_caps)))
+    fb = doc.get("framebuffer")
+    if (not isinstance(fb, list) or len(fb) != 2
+            or not all(native_is_int(v) for v in fb)):
+        problems.append("trace framebuffer %r is not [w, h]" % (fb,))
     return problems
 
 
@@ -2072,6 +2268,11 @@ def native_trace_checks(doc, name, sequence):
     offline_bad = [rec["index"] for rec in ticks if rec["offline"]["connected"] != 0]
     add("offline_not_connected", {"connected": 0}, {"bad_ticks": offline_bad},
         not offline_bad)
+
+    dispatches = [rec["index"] for rec in ticks if rec.get("goto_dispatch")]
+    add("no_goto_dispatch", {"dispatches": 0, "recorded": 0},
+        {"dispatches": dispatches, "recorded": len(doc.get("goto") or [])},
+        not dispatches and not (doc.get("goto") or []))
 
     times = [rec["engine_time"] for rec in ticks]
     monotonic = all(times[i + 1] >= times[i] for i in range(len(times) - 1))
@@ -2257,36 +2458,127 @@ def native_map_trace_checks(doc, name, sequence):
         {"distance": round(sa_dist, 4)}, sa_dist <= sa_tol)
 
     goto_phase = None
+    goto_index = None
+    offset = 0
     for phase in sequence["phases"]:
         if phase["id"] == "goto":
             goto_phase = phase
+            goto_index = offset
             break
+        offset += phase["ticks"]
     if goto_phase is not None:
         gt = rows("goto")
         dest = goto_phase["goto"]
+        # N-01: the goto is dispatched on the first update of the phase; the
+        # last pre-command sample is the row just before it and sets the
+        # first-step budget (a partial first-sample jump must fail).
+        pre = ticks[goto_index - 1]["actor"] if goto_index else None
         start = gt[0]["actor"] if gt else None
         end = gt[-1]["actor"] if gt else None
-        start_d = (math.hypot(start["x"] - dest[0], start["y"] - dest[1])
-                   if start else 0.0)
+        pre_d = (math.hypot(pre["x"] - dest[0], pre["y"] - dest[1])
+                 if pre else 0.0)
         end_d = (math.hypot(end["x"] - dest[0], end["y"] - dest[1])
                  if end else None)
+        first_step = (math.hypot(start["x"] - pre["x"], start["y"] - pre["y"])
+                      if (start is not None and pre is not None) else None)
         steps = []
         for idx in range(1, len(gt)):
             a = gt[idx - 1]["actor"]
             b = gt[idx]["actor"]
             steps.append(math.hypot(b["x"] - a["x"], b["y"] - a["y"]))
         max_step = max(steps) if steps else 0.0
-        first_step = steps[0] if steps else 0.0
+        want_calls = native_expected_goto(sequence)
+        doc_calls = doc.get("goto")
+        got_calls = []
+        for entry in doc_calls if isinstance(doc_calls, list) else []:
+            if isinstance(entry, dict):
+                got_calls.append({"tick": entry.get("tick"),
+                                  "phase": entry.get("phase"),
+                                  "dest": entry.get("dest")})
+        tick_dispatches = [rec["index"] for rec in ticks if rec.get("goto_dispatch")]
+        strict_trace = (doc.get("schema") == "e07-native-trace-2"
+                        or any("goto_dispatch" in rec for rec in ticks))
+        dispatch_ok = (got_calls == want_calls and len(want_calls) == 1
+                       and (not strict_trace or tick_dispatches == [goto_index]))
         add("goto_arrives_without_snap",
             {"dest": [int(dest[0]), int(dest[1])], "max_end_distance": 12.0,
-             "max_step": 15.0, "max_first_step": 20.0},
-            {"start_distance": round(start_d, 4),
+             "min_pre_distance": 100.0, "max_subsequent_step": 15.0,
+             "max_first_step": 20.0, "goto_calls": 1},
+            {"pre_distance": round(pre_d, 4),
              "end_distance": round(end_d, 4) if end_d is not None else None,
-             "max_step": round(max_step, 4),
-             "first_step": round(first_step, 4)},
-            start is not None and end is not None and start_d >= 100.0
-            and end_d is not None and end_d <= 12.0
-            and max_step <= 15.0 and first_step <= 20.0)
+             "max_subsequent_step": round(max_step, 4),
+             "first_step": round(first_step, 4) if first_step is not None else None,
+             "goto_calls": len(got_calls),
+             "dispatch_tick": tick_dispatches},
+            pre is not None and start is not None and end is not None
+            and pre_d >= 100.0 and end_d is not None and end_d <= 12.0
+            and first_step is not None and first_step <= 20.0
+            and max_step <= 15.0 and dispatch_ok)
+
+    # B-02: camera target follows the actor including its engine Z (plateau,
+    # descent, floor): the Z delta target_z - prev_actor_z must stay constant,
+    # and the target Z must actually rise by the plateau height.  An explicit
+    # camera re-submit (rotation change) re-seeds the height for a tick or two
+    # (engine behaviour), so those rows are excluded from the delta check.
+    rot_changes = set()
+    for index in range(1, len(ticks)):
+        if (ticks[index]["camera"]["params"][2]
+                != ticks[index - 1]["camera"]["params"][2]):
+            rot_changes.add(index)
+    follow_bad = []
+    base_dz = None
+    max_target_z = None
+    for index in range(1, len(ticks)):
+        prev = ticks[index - 1]["actor"]
+        target = ticks[index]["camera"]["target"]
+        if max_target_z is None or target[2] > max_target_z:
+            max_target_z = target[2]
+        if (abs(target[0] - prev["x"]) > 2.0 or abs(target[1] + prev["y"]) > 2.0):
+            follow_bad.append({"tick": index, "target": target,
+                               "prev_actor": [prev["x"], prev["y"]]})
+        settling = (index in rot_changes or (index - 1) in rot_changes
+                    or (index - 2) in rot_changes)
+        if index >= 2 and not settling:
+            dz = target[2] - prev["z"]
+            if base_dz is None:
+                base_dz = dz
+            elif abs(dz - base_dz) > 2.0:
+                follow_bad.append({"tick": index, "target_z": target[2],
+                                   "actor_z": prev["z"], "dz": round(dz, 4),
+                                   "base_dz": round(base_dz, 4)})
+    look_height = float(sequence.get("camera", {}).get("height", 95.0))
+    plateau_z = float(((sequence.get("map") or {}).get("plateau") or {}).get("z", 0.0))
+    plateau_ok = (plateau_z <= 0.0 or (max_target_z is not None
+                                       and max_target_z >= plateau_z + look_height - 2.0))
+    add("camera_target_follows_actor",
+        {"target": "previous update actor (x, -y, z) + constant height",
+         "tolerance": 2.0, "min_base_dz": round(look_height - 2.0, 4),
+         "max_target_z_at_least": round(plateau_z + look_height - 2.0, 4),
+         "camera_resubmit_rows_excluded": sorted(rot_changes)},
+        {"base_dz": round(base_dz, 4) if base_dz is not None else None,
+         "max_target_z": max_target_z,
+         "bad": follow_bad[:4]},
+        len(ticks) > 2 and base_dz is not None
+        and base_dz >= look_height - 2.0 and plateau_ok and not follow_bad)
+
+    # B-02: camera-relative steering on the map: the same "up" key moves the
+    # actor one way at camera rotation 0 and the opposite way after the 180
+    # degree orbit.
+    hp_rows = rows("hold_plateau")
+    aw_rows = rows("hold_away")
+    hp_dist_v, hp_vec = move(hp_rows)
+    aw_dist_v, aw_vec = move(aw_rows)
+    steer_dot = None
+    if hp_dist_v > 0.0 and aw_dist_v > 0.0:
+        steer_dot = (hp_vec[0] * aw_vec[0] + hp_vec[1] * aw_vec[1]) / (
+            hp_dist_v * aw_dist_v)
+    rc_rows = rows("rotate_cam")
+    add("camera_relative_steer",
+        {"key": "up", "camera_rotation": [0.0, 180.0], "max_direction_dot": -0.5},
+        {"direction_dot": round(steer_dot, 4) if steer_dot is not None else None,
+         "orbit_end": rc_rows[-1]["camera"]["params"][2] if rc_rows else None},
+        steer_dot is not None and steer_dot <= -0.5 and bool(rc_rows)
+        and abs(rc_rows[-1]["camera"]["params"][2] - 180.0) <= 0.5)
 
     offline_bad = [rec["index"] for rec in ticks if rec["offline"]["connected"] != 0]
     add("offline_not_connected", {"connected": 0}, {"bad_ticks": offline_bad},
@@ -2450,12 +2742,21 @@ def run_native(name, accept=False, candidate=False):
             continue
         png = RUN_DIR / "frames" / (name + "__" + entry["id"] + ".png")
         try:
-            Image.open(shot_path).convert("RGB").save(png)
+            shot = Image.open(shot_path)
+            dims = list(shot.size)
+            if dims != NATIVE_FRAME_SIZE:
+                res["problems"].append("capture %s is %dx%d, not the pinned %dx%d"
+                                       % (entry["name"], dims[0], dims[1],
+                                          NATIVE_FRAME_SIZE[0], NATIVE_FRAME_SIZE[1]))
+            shot.convert("RGB").save(png)
         except Exception as exc:
             res["problems"].append("capture %s is not a readable TGA: %s: %s"
                                    % (entry["name"], exc.__class__.__name__, exc))
             continue
         st = native_frame_stats(png)
+        if st["size"] != NATIVE_FRAME_SIZE:
+            res["problems"].append("capture %s png size %r is not %r"
+                                   % (entry["name"], st["size"], NATIVE_FRAME_SIZE))
         pngs[entry["id"]] = png
         stats[entry["id"]] = st
         res["captures"].append({"id": entry["id"], "tick": entry["tick"],
@@ -2541,9 +2842,14 @@ def run_native(name, accept=False, candidate=False):
         elif golden_png is None:
             res["golden"] = "refused: golden capture %s missing" % golden_id
         else:
-            GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
-            Image.open(golden_png).save(golden_file)
-            res["golden"] = "written"
+            # N-04: stage the candidate; main() promotes it only after the
+            # scenario gates AND the aggregate (wall pair) check pass.
+            stage_dir = RUN_DIR / "golden-candidates"
+            stage_dir.mkdir(parents=True, exist_ok=True)
+            staged = stage_dir / (name + ".png")
+            Image.open(golden_png).save(staged)
+            res["golden_candidate"] = str(staged)
+            res["golden"] = "staged"
     elif golden_png is not None:
         if golden_file.is_file():
             sim, extra = similarity(golden_file, golden_png)
@@ -2556,7 +2862,7 @@ def run_native(name, accept=False, candidate=False):
             res["note"] = "no golden for %s (candidate stage)" % name
     golden_ok = True
     if accept:
-        golden_ok = res.get("golden") == "written"
+        golden_ok = res.get("golden") == "staged"
     else:
         golden_ok = res.get("matches_golden", None)
         if golden_ok is None:
@@ -2912,6 +3218,189 @@ def selftest_postrun_validation():
     return checks
 
 
+def promote_native_goldens(results, golden_dir):
+    """N-04: write staged native goldens only when every gate passed."""
+    ok_all = all(r.get("ok") for r in results)
+    for r in results:
+        if r.get("kind") != "native" or r.get("golden") != "staged":
+            continue
+        cand = r.get("golden_candidate")
+        if not ok_all or not cand or not Path(cand).is_file():
+            r["golden"] = ("refused: aggregate/scenario gates failed; candidate kept at %s"
+                           % (cand,))
+            continue
+        golden_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(cand, golden_dir / (r["scenario"] + ".png"))
+        r["golden"] = "written"
+
+
+def native_synthetic_trace(name, sequence, seq_sha):
+    """Plan-derived synthetic schema-2 trace used only by the selftest."""
+    rows = native_plan_rows(sequence)
+    caps_by_tick = {}
+    for cap in native_expected_captures(sequence):
+        caps_by_tick.setdefault(cap["tick"], []).append(
+            {"id": cap["id"], "name": cap["name"]})
+    ticks = []
+    prev_keys = []
+    etime = 0.0
+    for index, plan in enumerate(rows):
+        ticks.append({
+            "index": index,
+            "phase": plan["phase"],
+            "key_state": plan["keys"],
+            "key_edges": native_expected_edges(prev_keys, plan["keys"]),
+            "goto_dispatch": plan["goto_dispatch"],
+            "engine_time": round(etime, 6),
+            "actor": {"vid": 1, "has": 1, "x": 100.0, "y": 200.0, "z": 0.0,
+                      "yaw": 0.0},
+            "camera": {"params": [700.0, 24.0, 0.0, 95.0],
+                       "eye": [0.0, 0.0, 400.0],
+                       "target": [100.0, -200.0, 95.0]},
+            "offline": {"connected": 0},
+            "captures": list(caps_by_tick.get(index, [])),
+        })
+        prev_keys = plan["keys"]
+        etime += 0.016
+    return {
+        "schema": NATIVE_TRACE_SCHEMA,
+        "scenario": name,
+        "sequence": {"id": "pack/testroom/sequences/" + name + ".json",
+                     "sha256": seq_sha, "bytes": 1},
+        "framebuffer": list(NATIVE_FRAME_SIZE),
+        "goto": native_expected_goto(sequence),
+        "captures": native_expected_captures(sequence),
+        "ticks": ticks,
+    }
+
+
+def selftest_native_trace_contract():
+    """N-02: the trace validator binds the plan; tampering must fail."""
+    checks = []
+    for name in ("c3_native_move", "c3_native_map"):
+        seq_file, seq_sha, seq_problems = c3_sequence_paths(name)
+        if seq_problems:
+            checks.append(("native trace contract %s: sequence" % name, False))
+            continue
+        sequence = json.loads(seq_file.read_text())
+        base = native_synthetic_trace(name, sequence, seq_sha)
+
+        def clone():
+            return json.loads(json.dumps(base))
+
+        def bad(doc):
+            return bool(validate_native_trace(doc, name, sequence, seq_sha))
+
+        checks.append(("native trace contract %s: plan trace validates" % name,
+                       not bad(clone())))
+        # key state tampering
+        doc = clone()
+        target = None
+        for rec in doc["ticks"]:
+            if rec["key_state"]:
+                target = rec
+                break
+        tampered = False
+        if target is not None:
+            target["key_state"] = ["down"] if target["key_state"] != ["down"] else ["up"]
+            tampered = bad(doc)
+        checks.append(("native trace contract %s: key_state tamper fails" % name,
+                       target is not None and tampered))
+        # key edges tampering: cleared and removed
+        doc = clone()
+        target = None
+        for rec in doc["ticks"]:
+            if rec["key_edges"]:
+                rec["key_edges"] = []
+                target = rec
+                break
+        checks.append(("native trace contract %s: key_edges tamper fails" % name,
+                       target is not None and bad(doc)))
+        doc = clone()
+        del doc["ticks"][0]["key_edges"]
+        checks.append(("native trace contract %s: missing key_edges fails" % name,
+                       bad(doc)))
+        # goto dispatch tampering (map only)
+        if native_expected_goto(sequence):
+            doc = clone()
+            doc["goto"][0]["dest"] = [0, 0]
+            checks.append(("native trace contract %s: goto dest tamper fails" % name,
+                           bad(doc)))
+            doc = clone()
+            doc["goto"] = []
+            checks.append(("native trace contract %s: goto removed fails" % name,
+                           bad(doc)))
+            doc = clone()
+            for rec in doc["ticks"]:
+                if rec["goto_dispatch"]:
+                    rec["goto_dispatch"] = None
+                    break
+            checks.append(("native trace contract %s: tick goto_dispatch tamper fails"
+                           % name, bad(doc)))
+        # capture id/tick tampering and duplicate ids
+        doc = clone()
+        doc["captures"][0]["tick"] = doc["captures"][0]["tick"] + 7
+        checks.append(("native trace contract %s: capture tick tamper fails" % name,
+                       bad(doc)))
+        doc = clone()
+        doc["captures"][1]["id"] = doc["captures"][0]["id"]
+        checks.append(("native trace contract %s: duplicate capture id fails" % name,
+                       bad(doc)))
+        doc = clone()
+        cap_tick = doc["captures"][0]["tick"]
+        doc["ticks"][cap_tick]["captures"] = []
+        checks.append(("native trace contract %s: tick capture tamper fails" % name,
+                       bad(doc)))
+        # non-finite / wrong-type numbers
+        doc = clone()
+        doc["ticks"][0]["actor"]["x"] = float("nan")
+        checks.append(("native trace contract %s: non-finite number fails" % name,
+                       bad(doc)))
+        doc = clone()
+        doc["ticks"][0]["camera"]["target"] = [1.0, 2.0, "3.0"]
+        checks.append(("native trace contract %s: bad camera type fails" % name,
+                       bad(doc)))
+        # archived schema-1 traces keep validating without the schema-2 fields
+        doc = clone()
+        doc["schema"] = "e07-native-trace-1"
+        for rec in doc["ticks"]:
+            rec.pop("key_edges", None)
+            rec.pop("goto_dispatch", None)
+        checks.append(("native trace contract %s: schema-1 trace validates" % name,
+                       not bad(doc)))
+    # N-04: staged native candidates are promoted only when every gate passed
+    import tempfile
+    tmp = Path(tempfile.mkdtemp(prefix="selftest-native-promote-"))
+    cand_ok = tmp / "cand-ok.png"
+    cand_bad = tmp / "cand-bad.png"
+    cand_ok.write_bytes(b"staged-golden-a")
+    cand_bad.write_bytes(b"staged-golden-b")
+    gold_dir = tmp / "goldens"
+    results = [
+        {"scenario": "c3_native_move", "kind": "native", "ok": True,
+         "golden": "staged", "golden_candidate": str(cand_ok)},
+        {"scenario": "c3_native_map_open", "kind": "native", "ok": False,
+         "golden": "staged", "golden_candidate": str(cand_bad)},
+    ]
+    promote_native_goldens(results, gold_dir)
+    checks.append(("native accept: aggregate failure promotes nothing",
+                   not gold_dir.exists()
+                   and results[0]["golden"].startswith("refused")
+                   and results[1]["golden"].startswith("refused")))
+    results[0]["ok"] = True
+    results[0]["golden"] = "staged"
+    results[1]["ok"] = True
+    results[1]["golden"] = "staged"
+    promote_native_goldens(results, gold_dir)
+    checks.append(("native accept: all gates pass promotes both",
+                   (gold_dir / "c3_native_move.png").read_bytes() == b"staged-golden-a"
+                   and (gold_dir / "c3_native_map_open.png").read_bytes() == b"staged-golden-b"
+                   and results[0]["golden"] == "written"
+                   and results[1]["golden"] == "written"))
+    shutil.rmtree(str(tmp), ignore_errors=True)
+    return checks
+
+
 def selftest():
     """Negative controls: the harness must fail when the client breaks on purpose."""
     checks = selftest_expectations_schema()
@@ -2933,6 +3422,7 @@ def selftest():
                    and r.get("similarity", 100.0) < MIN_SIMILARITY))
     checks.extend(selftest_accept_refusals())
     checks.extend(selftest_postrun_validation())
+    checks.extend(selftest_native_trace_contract())
     for label, passed in checks:
         print("selftest %-44s %s" % (label, "PASS" if passed else "FAIL"))
     return 0 if all(p for _, p in checks) else 1
@@ -3009,6 +3499,12 @@ def main():
     summary = {"mode": mode, "tolerance": TOLERANCE, "min_similarity": MIN_SIMILARITY,
                "sample_tolerance": SAMPLE_TOLERANCE, "candidate": candidate,
                "ok": all(r["ok"] for r in results), "results": results}
+    if mode == "accept":
+        # N-04: promote staged native candidates only after the aggregate
+        # gates (scenario gates + wall pair check) passed
+        promote_native_goldens(results, GOLDEN_DIR)
+        summary["ok"] = all(r["ok"] for r in results)
+        summary["results"] = results
     (RUN_DIR / "result.json").write_text(json.dumps(summary, indent=1))
     for r in results:
         if r.get("kind") == "c3":

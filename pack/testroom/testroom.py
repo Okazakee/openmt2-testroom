@@ -1687,14 +1687,28 @@ charmod = __import__("chr")
 NATIVE_SCREEN_W = 1024
 NATIVE_SCREEN_H = 768
 NATIVE_SEQUENCE_SCHEMA = "e07-native-replay-1"
-NATIVE_TRACE_SCHEMA = "e07-native-trace-1"
+# trace schema 2: one row per UPDATE (OnUpdate), the logged key edges and the
+# goto dispatch bound to the plan, and the render phase separated (OnRender
+# only draws and captures the update rows).  Schema 1 traces stay valid
+# read-only input for the archived spike evidence.
+NATIVE_TRACE_SCHEMA = "e07-native-trace-2"
 NATIVE_VID = 1
 NATIVE_SPAWN = (20000, 20000, 0)
 NATIVE_MSM = "pack/testroom/actor.msm"
 NATIVE_ENV = (("wait", "pack/testroom/actor_wait.msa"),
               ("walk", "pack/testroom/actor_move.msa"),
               ("run", "pack/testroom/actor_move.msa"))
-NATIVE_KEY_NAMES = ("up", "down", "left", "right")
+# Logical native keys shared by the live (window callbacks) and replay
+# (sequence plan) paths.  One logical key drives the DIK pair the client
+# understands: W and the up arrow are the same "up" move, shift is "run".
+NATIVE_KEY_NAMES = ("up", "down", "left", "right", "run")
+NATIVE_DIK_GROUPS = {
+    "up": ("DIK_W", "DIK_UP"),
+    "down": ("DIK_S", "DIK_DOWN"),
+    "left": ("DIK_A", "DIK_LEFT"),
+    "right": ("DIK_D", "DIK_RIGHT"),
+    "run": ("DIK_LSHIFT", "DIK_RSHIFT"),
+}
 
 
 def native_r6(value):
@@ -1709,16 +1723,68 @@ def native_wrap_angle(angle):
     return angle
 
 
-def native_key_dik(name):
-    if name == "up":
-        return app.DIK_UP
-    if name == "down":
-        return app.DIK_DOWN
-    if name == "left":
-        return app.DIK_LEFT
-    if name == "right":
-        return app.DIK_RIGHT
-    raise RuntimeError("native: unknown key %r" % (name,))
+def native_dik_groups():
+    """logical key -> DIK tuple, resolved against the client app module."""
+    groups = {}
+    for name in NATIVE_KEY_NAMES:
+        groups[name] = tuple(getattr(app, dik) for dik in NATIVE_DIK_GROUPS[name])
+    return groups
+
+
+class NativeInputAdapter(object):
+    """The single input seam of the native 3C path (live and replay).
+
+    The caller only sets the desired logical held set (`set_held` for the
+    replay plan, `press`/`release` for the window key callbacks); `sync()` is
+    the one writer of player.SetSingleDIKKeyState and emits every press or
+    release edge exactly once (releases before presses, canonical order).
+    `clear()` releases every held DIK (focus loss, exit, error teardown).
+    """
+
+    def __init__(self):
+        self.groups = native_dik_groups()
+        self.by_dik = {}
+        for name in NATIVE_KEY_NAMES:
+            for dik in self.groups[name]:
+                self.by_dik[int(dik)] = name
+        self.held = []
+        self.applied = []
+
+    def logical_for_dik(self, dik):
+        return self.by_dik.get(int(dik))
+
+    def set_held(self, names):
+        wanted = []
+        for name in NATIVE_KEY_NAMES:
+            if name in names:
+                wanted.append(name)
+        self.held = wanted
+
+    def press(self, name):
+        if name not in self.held:
+            self.held = [k for k in NATIVE_KEY_NAMES if k in self.held or k == name]
+
+    def release(self, name):
+        self.held = [k for k in self.held if k != name]
+
+    def clear(self):
+        self.held = []
+
+    def sync(self):
+        """Apply the held-set diff to the engine; return the edges emitted."""
+        edges = []
+        for name in self.applied:
+            if name not in self.held:
+                for dik in self.groups[name]:
+                    player.SetSingleDIKKeyState(dik, 0)
+                edges.append([name, 0])
+        for name in self.held:
+            if name not in self.applied:
+                for dik in self.groups[name]:
+                    player.SetSingleDIKKeyState(dik, 1)
+                edges.append([name, 1])
+        self.applied = list(self.held)
+        return edges
 
 
 def native_read_sequence(name):
@@ -1788,6 +1854,7 @@ def native_read_sequence(name):
         raise RuntimeError("native: captures is not a list")
     last_tick = -1
     shot_names = {}
+    shot_ids = {}
     for entry in captures:
         if not isinstance(entry, dict):
             raise RuntimeError("native: malformed capture entry %r" % (entry,))
@@ -1807,6 +1874,9 @@ def native_read_sequence(name):
             raise RuntimeError("native: capture name %r is used twice" % (shot,))
         if not isinstance(cap_id, basestring) or not cap_id:
             raise RuntimeError("native: capture %r has no id" % (shot,))
+        if cap_id in shot_ids:
+            raise RuntimeError("native: capture id %r is used twice" % (cap_id,))
+        shot_ids[cap_id] = True
         shot_names[shot] = True
         entry["name"] = str(shot)
         entry["id"] = str(cap_id)
@@ -1852,10 +1922,20 @@ class NativeScene(object):
         self.captures_by_tick = {}
         for entry in sequence.get("captures", []):
             self.captures_by_tick.setdefault(entry["tick"], []).append(entry)
+        self.pending_captures = []
+        for entry in sequence.get("captures", []):
+            self.pending_captures.append({"tick": int(entry["tick"]),
+                                          "id": str(entry["id"]),
+                                          "name": str(entry["name"])})
         self.capture_log = []
         self.trace_ticks = []
-        self.held_keys = []
+        self.rec_by_tick = {}
+        self.input = NativeInputAdapter()
         self.applied_rotation = None
+        self.last_update_tick = -1
+        self.pause_frames = 0
+        self.first_update_done = False
+        self.first_update_checked = False
         self.tick = 0
         self.renders = 0
         self.updates = 0
@@ -1866,51 +1946,64 @@ class NativeScene(object):
         self.framebuffer = (NATIVE_SCREEN_W, NATIVE_SCREEN_H)
 
     def render_scene(self):
-        grp.SetInterfaceRenderState()
-        grp.SetDiffuseColor(BG_COLOR[0], BG_COLOR[1], BG_COLOR[2], 1.0)
-        grp.RenderBar(-1, -1, NATIVE_SCREEN_W + 2, NATIVE_SCREEN_H + 2)
-        grp.ClearDepthBuffer()
-        grp.PushState()
-        grp.SetGameRenderState()
-        grp.SetPerspective(45.0, float(NATIVE_SCREEN_W) / float(NATIVE_SCREEN_H),
-                           100.0, 6000.0)
-        grp.PushState()
-        grp.PopState()
-        grp.SetOmniLight()
-        charmod.Deform()
-        charmod.Render()
-        grp.PopState()
-        grp.SetInterfaceRenderState()
+        native_render_scene()
 
-    def OnRender(self):
-        self.renders += 1
+    # --- update phase: simulation only -------------------------------------
+    def OnUpdate(self):
         if self.exit_requested:
-            self.finish()
-            app.Exit()
             return
+        if (self.pending_captures
+                and self.pending_captures[0]["tick"] <= self.last_update_tick):
+            # a capture scheduled on an already-simulated tick is waiting for
+            # its render: hold the next update so the render draws exactly
+            # that update's state (the capture tick id is the update tick)
+            self.pause_frames += 1
+            return
+        if self.pause_frames:
+            # The client's custom clock advances 16/17 ms once per frame, so
+            # the update step alternates 17/16 ms by frame count.  A hold must
+            # leave that phase aligned: an odd number of held frames would
+            # flip the alternation of the next update and shift the actor
+            # (0.45 u per flipped step).  One more held frame keeps the
+            # Advance count between two updates odd, as in a normal frame.
+            odd = (self.pause_frames % 2) == 1
+            self.pause_frames = 0
+            if odd:
+                return
+        if not self.first_update_checked:
+            # Align the first update with the 17 ms half of the client's
+            # custom 16/17 ms frame clock (app.GetTime is that clock in
+            # seconds): an update sequence that starts on 16 ms puts every
+            # later update 1 ms off the golden's clip phase, which flips a
+            # discrete animation FPS bucket on moving captures.  Hold one
+            # frame if this frame's step was the 16 ms half.
+            self.first_update_checked = True
+            now_ms = float(app.GetTime()) * 1000.0
+            k = int(round(now_ms / 16.5))
+            if k > 0 and abs(now_ms - (16.0 * k + (k + 1) // 2)) < 2.0:
+                if k % 2 == 0:
+                    return
         tick = self.tick
         if tick >= len(self.plan):
-            self.exit_requested = True
-            self.exit_reason = "phases"
-            self.finish()
-            app.Exit()
+            if self.pending_captures:
+                # a capture scheduled on the last updates is still waiting
+                # for a render; do not end the loop before it is taken
+                return
+            self.v_finish()
             return
         phase_id, phase_index, keys, camera_rotation, goto = self.plan[tick]
+        goto_dispatch = None
         if goto is not None and phase_index != self.last_phase_index:
             charmod.MoveToDestPosition(self.vid, goto[0], goto[1])
             self.goto_calls.append({"tick": tick, "phase": phase_id,
                                     "dest": [goto[0], goto[1]]})
+            goto_dispatch = [goto[0], goto[1]]
             print("NATIVE goto tick=%d phase=%s dest=%d,%d"
                   % (tick, phase_id, goto[0], goto[1]))
         self.last_phase_index = phase_index
-        if keys != self.held_keys:
-            for key in self.held_keys:
-                if key not in keys:
-                    player.SetSingleDIKKeyState(native_key_dik(key), 0)
-            for key in keys:
-                if key not in self.held_keys:
-                    player.SetSingleDIKKeyState(native_key_dik(key), 1)
-            self.held_keys = list(keys)
+        # input edges are consumed here, exactly once per update
+        self.input.set_held(keys)
+        key_edges = self.input.sync()
         if self.applied_rotation != camera_rotation:
             app.SetCamera(self.cam_distance, self.cam_pitch, camera_rotation,
                           self.cam_look_height)
@@ -1932,6 +2025,8 @@ class NativeScene(object):
             "index": tick,
             "phase": phase_id,
             "key_state": list(keys),
+            "key_edges": key_edges,
+            "goto_dispatch": goto_dispatch,
             "engine_time": native_r6(etime),
             "actor": {"vid": self.vid, "has": has,
                       "x": native_r6(pos[0]), "y": native_r6(pos[1]),
@@ -1946,14 +2041,40 @@ class NativeScene(object):
             "captures": [],
         }
         self.trace_ticks.append(rec)
-        self.render_scene()
-        for entry in self.captures_by_tick.get(tick, ()):
-            app.Screenshot(str(entry["name"]))
-            self.captures += 1
-            rec["captures"].append({"id": str(entry["id"]), "name": str(entry["name"])})
-            self.capture_log.append({"tick": tick, "id": str(entry["id"]),
-                                     "name": str(entry["name"])})
+        self.rec_by_tick[tick] = rec
         self.tick += 1
+        self.last_update_tick = tick
+
+    def v_finish(self):
+        self.exit_requested = True
+        self.exit_reason = "phases"
+        # exit path: release every held DIK before leaving the loop
+        self.input.clear()
+        self.input.sync()
+        self.finish()
+
+    def flush_captures(self):
+        """Render phase: take the captures whose update tick has run."""
+        for entry in self.pending_captures:
+            if entry["tick"] > self.last_update_tick:
+                continue
+            app.Screenshot(entry["name"])
+            self.captures += 1
+            rec = self.rec_by_tick.get(entry["tick"])
+            if rec is not None:
+                rec["captures"].append({"id": entry["id"], "name": entry["name"]})
+            self.capture_log.append({"tick": entry["tick"], "id": entry["id"],
+                                     "name": entry["name"]})
+        self.pending_captures = [e for e in self.pending_captures
+                                 if e["tick"] > self.last_update_tick]
+
+    # --- render phase: drawing and captures only ---------------------------
+    def OnRender(self):
+        self.renders += 1
+        self.render_scene()
+        self.flush_captures()
+        if self.exit_requested:
+            app.Exit()
 
     def finish(self):
         if self.finalized:
@@ -2156,6 +2277,7 @@ def native_finalize(window):
         "camera": {"distance": native_r6(window.cam_distance),
                    "pitch": native_r6(window.cam_pitch),
                    "height": native_r6(window.cam_look_height)},
+        "goto": window.goto_calls,
         "framebuffer": [int(window.framebuffer[0]), int(window.framebuffer[1])],
         "counts": {"ticks": len(ticks), "plan": len(window.plan),
                    "updates": window.updates, "renders": window.renders,
@@ -2382,31 +2504,116 @@ def native_map_finalize(window):
     if goto_phase is not None:
         gt = rows("goto")
         dest = goto_phase["goto"]
+        gt_start = None
+        for idx in range(len(ticks)):
+            if ticks[idx]["phase"] == "goto":
+                gt_start = idx
+                break
+        # N-01: the goto is dispatched at the update that opens the phase, so
+        # the last sample before that update is the pre-command position and
+        # the first step budget is measured from it, not inside the phase.
+        pre = (ticks[gt_start - 1]["actor"]
+               if gt_start is not None and gt_start > 0 else None)
         start = gt[0]["actor"] if gt else None
         end = gt[-1]["actor"] if gt else None
-        start_d = math.hypot(start["x"] - dest[0], start["y"] - dest[1]) if start else 0.0
+        start_d = (math.hypot(pre["x"] - dest[0], pre["y"] - dest[1])
+                   if pre else 0.0)
         end_d = math.hypot(end["x"] - dest[0], end["y"] - dest[1]) if end else None
+        first_step = (math.hypot(start["x"] - pre["x"], start["y"] - pre["y"])
+                      if (start is not None and pre is not None) else None)
         steps = []
         for idx in range(1, len(gt)):
             a = gt[idx - 1]["actor"]
             b = gt[idx]["actor"]
             steps.append(math.hypot(b["x"] - a["x"], b["y"] - a["y"]))
         max_step = max(steps) if steps else 0.0
-        first_step = steps[0] if steps else 0.0
+        calls = window.goto_calls
+        dispatch_ok = (len(calls) == 1
+                       and calls[0].get("tick") == gt_start
+                       and calls[0].get("phase") == "goto"
+                       and list(calls[0].get("dest") or []) == [int(dest[0]),
+                                                                int(dest[1])])
         add("goto_arrives_without_snap",
             {"dest": [int(dest[0]), int(dest[1])], "max_end_distance": 12.0,
-             "min_start_distance": 100.0, "max_step": 15.0,
-             "max_first_step": 20.0, "goto_calls": 1},
-            {"start_distance": native_r6(start_d),
+             "min_pre_distance": 100.0, "max_subsequent_step": 15.0,
+             "max_first_step": 20.0, "goto_calls": 1,
+             "dispatch": {"tick": gt_start, "dest": [int(dest[0]), int(dest[1])]}},
+            {"pre_distance": native_r6(start_d),
              "end_distance": native_r6(end_d) if end_d is not None else None,
-             "max_step": native_r6(max_step),
-             "first_step": native_r6(first_step),
-             "goto_calls": len(window.goto_calls)},
+             "max_subsequent_step": native_r6(max_step),
+             "first_step": native_r6(first_step) if first_step is not None else None,
+             "goto_calls": len(calls),
+             "dispatch_ok": dispatch_ok},
             0.0,
-            start is not None and end is not None and start_d >= 100.0
-            and end_d is not None and end_d <= 12.0
-            and max_step <= 15.0 and first_step <= 20.0
-            and len(window.goto_calls) == 1)
+            pre is not None and start is not None and end is not None
+            and start_d >= 100.0 and end_d is not None and end_d <= 12.0
+            and first_step is not None and first_step <= 20.0
+            and max_step <= 15.0 and dispatch_ok)
+
+    # B-02: on the map the engine camera target must track the actor's engine
+    # Z as well (plateau, descent, floor); a frozen target fails on the Z
+    # delta.  Rows around an explicit camera re-submit (rotation change) are
+    # excluded: the engine re-seeds the camera height for a tick or two.
+    rot_changes = set()
+    for index in range(1, len(ticks)):
+        if (ticks[index]["camera"]["params"][2]
+                != ticks[index - 1]["camera"]["params"][2]):
+            rot_changes.add(index)
+    follow_bad = []
+    base_dz = None
+    max_target_z = None
+    for index in range(1, len(ticks)):
+        prev = ticks[index - 1]["actor"]
+        target = ticks[index]["camera"]["target"]
+        if max_target_z is None or target[2] > max_target_z:
+            max_target_z = target[2]
+        if (abs(target[0] - prev["x"]) > 2.0 or abs(target[1] + prev["y"]) > 2.0):
+            follow_bad.append({"tick": ticks[index]["index"], "target": target,
+                               "want_xy": [native_r6(prev["x"]), native_r6(-prev["y"])]})
+        settling = (index in rot_changes or (index - 1) in rot_changes
+                    or (index - 2) in rot_changes)
+        if index >= 2 and not settling:
+            dz = target[2] - prev["z"]
+            if base_dz is None:
+                base_dz = dz
+            elif abs(dz - base_dz) > 2.0:
+                follow_bad.append({"tick": ticks[index]["index"],
+                                   "target_z": target[2], "actor_z": prev["z"],
+                                   "dz": native_r6(dz),
+                                   "base_dz": native_r6(base_dz)})
+    plateau_ok = (max_target_z is not None
+                  and max_target_z >= plateau["z"] + window.cam_look_height - 2.0)
+    add("camera_target_follows_actor",
+        {"target": "previous update actor (x, -y, z) + constant height",
+         "tolerance": 2.0, "min_base_dz": native_r6(window.cam_look_height - 2.0),
+         "max_target_z_at_least": native_r6(plateau["z"] + window.cam_look_height - 2.0)},
+        {"checked": max(0, len(ticks) - 2),
+         "base_dz": native_r6(base_dz) if base_dz is not None else None,
+         "max_target_z": max_target_z,
+         "bad_ticks": follow_bad[:4]}, 2.0,
+        len(ticks) > 2 and base_dz is not None
+        and base_dz >= window.cam_look_height - 2.0 and plateau_ok
+        and not follow_bad)
+
+    # B-02: the same key ("up") drives the actor along the camera yaw: with the
+    # camera at 0 it moves one way, after the 180 degree orbit it moves the
+    # opposite way on the map.
+    pa = disp(rows("hold_plateau"))
+    aw = disp(rows("hold_away"))
+    steer_dot = None
+    if pa is not None and aw is not None:
+        da = math.hypot(pa[0], pa[1])
+        db = math.hypot(aw[0], aw[1])
+        if da > 0.0 and db > 0.0:
+            steer_dot = (pa[0] * aw[0] + pa[1] * aw[1]) / (da * db)
+    rc_rows = rows("rotate_cam")
+    steer_rot_ok = (bool(rc_rows)
+                    and abs(rc_rows[-1]["camera"]["params"][2] - 180.0) <= 0.5)
+    add("camera_relative_steer",
+        {"key": "up", "camera_rotation": [0.0, 180.0], "max_direction_dot": -0.5},
+        {"direction_dot": native_r6(steer_dot) if steer_dot is not None else None,
+         "orbit_end": rc_rows[-1]["camera"]["params"][2] if rc_rows else None},
+        0.0, steer_dot is not None and steer_dot <= -0.5 and steer_rot_ok)
 
     offline_bad = [r["index"] for r in ticks if r["offline"]["connected"] != 0]
     add("offline_not_connected", {"connected": 0},
@@ -2481,6 +2688,59 @@ def native_map_finalize(window):
     return failed
 
 
+def native_render_scene():
+    """Render phase of the native scene: the 3D pass and nothing else."""
+    grp.SetInterfaceRenderState()
+    grp.SetDiffuseColor(BG_COLOR[0], BG_COLOR[1], BG_COLOR[2], 1.0)
+    grp.RenderBar(-1, -1, NATIVE_SCREEN_W + 2, NATIVE_SCREEN_H + 2)
+    grp.ClearDepthBuffer()
+    grp.PushState()
+    grp.SetGameRenderState()
+    grp.SetPerspective(45.0, float(NATIVE_SCREEN_W) / float(NATIVE_SCREEN_H),
+                       100.0, 6000.0)
+    grp.PushState()
+    grp.PopState()
+    grp.SetOmniLight()
+    charmod.Deform()
+    charmod.Render()
+    grp.PopState()
+    grp.SetInterfaceRenderState()
+
+
+def native_boot_actor(spawn):
+    """Race/model/motion registration and the single actor instance."""
+    chrmgr.CreateRace(0)
+    chrmgr.SelectRace(0)
+    chrmgr.LoadLocalRaceData(NATIVE_MSM)
+    chrmgr.RegisterMotionMode(charmod.MOTION_MODE_GENERAL)
+    chrmgr.RegisterMotionData(charmod.MOTION_MODE_GENERAL, charmod.MOTION_WAIT,
+                              NATIVE_ENV[0][1], 100)
+    chrmgr.RegisterMotionData(charmod.MOTION_MODE_GENERAL, charmod.MOTION_WALK,
+                              NATIVE_ENV[1][1], 100)
+    chrmgr.RegisterMotionData(charmod.MOTION_MODE_GENERAL, charmod.MOTION_RUN,
+                              NATIVE_ENV[2][1], 100)
+    charmod.CreateInstance(NATIVE_VID, {})
+    if not charmod.HasInstance(NATIVE_VID):
+        raise RuntimeError("native: actor %d was not created" % NATIVE_VID)
+    charmod.SelectInstance(NATIVE_VID)
+    charmod.SetPixelPosition(spawn[0], spawn[1], spawn[2])
+    charmod.SetDirection(charmod.DIR_NORTH)
+    player.SetMainCharacterIndex(NATIVE_VID)
+
+
+def native_release_input(scene):
+    """Exit/error path: release every held DIK, then drop the actor while the
+    character and text-tail systems are still alive (CPythonApplication::Destroy
+    frees the text tails before the character instances, and an instance still
+    holding a tail entry crashes in that order)."""
+    try:
+        scene.input.clear()
+        scene.input.sync()
+    except Exception:
+        pass
+    charmod.DeleteInstance(NATIVE_VID)
+
+
 def native_run():
     seq_name = E07_SEQUENCE
     sequence, meta = native_read_sequence(seq_name)
@@ -2508,23 +2768,7 @@ def native_run():
                                 native_r6(background.GetHeight(float(probe[0]),
                                                                float(probe[1])))]
         print("NATIVE map name=%s probes=%s" % (map_cfg["name"], str(map_probe)))
-    chrmgr.CreateRace(0)
-    chrmgr.SelectRace(0)
-    chrmgr.LoadLocalRaceData(NATIVE_MSM)
-    chrmgr.RegisterMotionMode(charmod.MOTION_MODE_GENERAL)
-    chrmgr.RegisterMotionData(charmod.MOTION_MODE_GENERAL, charmod.MOTION_WAIT,
-                              NATIVE_ENV[0][1], 100)
-    chrmgr.RegisterMotionData(charmod.MOTION_MODE_GENERAL, charmod.MOTION_WALK,
-                              NATIVE_ENV[1][1], 100)
-    chrmgr.RegisterMotionData(charmod.MOTION_MODE_GENERAL, charmod.MOTION_RUN,
-                              NATIVE_ENV[2][1], 100)
-    charmod.CreateInstance(NATIVE_VID, {})
-    if not charmod.HasInstance(NATIVE_VID):
-        raise RuntimeError("native: actor %d was not created" % NATIVE_VID)
-    charmod.SelectInstance(NATIVE_VID)
-    charmod.SetPixelPosition(spawn[0], spawn[1], spawn[2])
-    charmod.SetDirection(charmod.DIR_NORTH)
-    player.SetMainCharacterIndex(NATIVE_VID)
+    native_boot_actor(spawn)
     cam_cfg = sequence.get("camera", {})
     distance = float(cam_cfg.get("distance", 700.0))
     pitch = float(cam_cfg.get("pitch", 24.0))
@@ -2545,15 +2789,178 @@ def native_run():
     if win != (NATIVE_SCREEN_W, NATIVE_SCREEN_H):
         raise RuntimeError("native: window size %s is not %dx%d"
                            % (str(win), NATIVE_SCREEN_W, NATIVE_SCREEN_H))
-    app.Loop()
-    # Native teardown: drop the actor while the character and text-tail
-    # systems are still alive (CPythonApplication::Destroy frees the text
-    # tails before the character instances, and an instance still holding a
-    # tail entry crashes in that order).
-    charmod.DeleteInstance(NATIVE_VID)
+    try:
+        app.Loop()
+    finally:
+        native_release_input(scene)
     print("NATIVE done ticks=%d renders=%d updates=%d captures=%d reason=%s"
           % (scene.tick, scene.renders, scene.updates, scene.captures,
              scene.exit_reason))
+
+
+# --- live (interactive) native 3C mode: same actor, camera and DIK adapter --
+NATIVE_LIVE_MAP = "pack/testroom/map"
+NATIVE_LIVE_SPAWN = (4000, 18250, 0)
+NATIVE_LIVE_DISTANCE = 700.0
+NATIVE_LIVE_PITCH = 24.0
+NATIVE_LIVE_HEIGHT = 95.0
+
+
+class NativeLiveScene(object):
+    """Native 3C live scene: window callbacks feed the shared input adapter,
+    OnUpdate runs the gameplay step once per update, OnRender only draws
+    (plus the bounded-smoke capture when OPENMT2_E07_TICKS/SHOT are set)."""
+
+    def __init__(self, distance, pitch, look_height):
+        self.hWnd = wndMgr.Register(self, "GAME")
+        wndMgr.SetName(self.hWnd, "R10Native3CLive")
+        wndMgr.SetWindowPosition(self.hWnd, 0, 0)
+        wndMgr.SetWindowSize(self.hWnd, NATIVE_SCREEN_W, NATIVE_SCREEN_H)
+        wndMgr.Show(self.hWnd)
+        self.vid = NATIVE_VID
+        self.cam_distance = distance
+        self.cam_pitch = pitch
+        self.cam_rotation = 0.0
+        self.cam_look_height = look_height
+        self.input = NativeInputAdapter()
+        self.drag = False
+        self.drag_x = 0
+        self.drag_y = 0
+        self.tick = 0
+        self.updates = 0
+        self.renders = 0
+        self.captures = 0
+        self.key_events = 0
+        self.focus_lost = 0
+        self.quit = False
+        self.exit_requested = False
+        self.exit_reason = "window"
+        self.shot_tick = E07_TICKS - 1 if (E07_SHOT and E07_TICKS > 0) else None
+        self.shot_taken = False
+        self.framebuffer = (NATIVE_SCREEN_W, NATIVE_SCREEN_H)
+
+    def _edge(self, key, down):
+        name = self.input.logical_for_dik(key)
+        if name is None:
+            return False
+        if down:
+            self.input.press(name)
+        else:
+            self.input.release(name)
+        self.key_events += 1
+        return True
+
+    def OnKeyDown(self, key):
+        if int(key) == app.DIK_ESCAPE:
+            self.quit = True
+            return True
+        self._edge(int(key), True)
+        return True
+
+    def OnKeyUp(self, key):
+        self._edge(int(key), False)
+        return True
+
+    def OnMouseLeftButtonDown(self):
+        mx, my = wndMgr.GetMousePosition()
+        self.drag = True
+        self.drag_x = mx
+        self.drag_y = my
+        return True
+
+    def OnMouseLeftButtonUp(self):
+        self.drag = False
+        return True
+
+    def OnFocusLost(self):
+        self.focus_lost += 1
+        self.drag = False
+        self.input.clear()
+        self.input.sync()
+        return True
+
+    def OnUpdate(self):
+        if self.exit_requested:
+            return
+        if self.quit:
+            self.exit_requested = True
+            self.exit_reason = "escape"
+            self.input.clear()
+            self.input.sync()
+            return
+        if E07_TICKS > 0 and self.tick >= E07_TICKS:
+            self.exit_requested = True
+            self.exit_reason = "ticks"
+            self.input.clear()
+            self.input.sync()
+            return
+        self.input.sync()
+        if self.drag:
+            mx, my = wndMgr.GetMousePosition()
+            ddx = mx - self.drag_x
+            ddy = my - self.drag_y
+            self.drag_x = mx
+            self.drag_y = my
+            if ddx != 0 or ddy != 0:
+                self.cam_rotation += ddx * DRAG_ROT_PER_PX
+                self.cam_pitch += ddy * DRAG_PITCH_PER_PX
+            if self.cam_pitch < CAM_PITCH_MIN:
+                self.cam_pitch = CAM_PITCH_MIN
+            elif self.cam_pitch > CAM_PITCH_MAX:
+                self.cam_pitch = CAM_PITCH_MAX
+            self.cam_rotation = e07_wrap_angle(self.cam_rotation)
+            app.SetCamera(self.cam_distance, self.cam_pitch, self.cam_rotation,
+                          self.cam_look_height)
+        app.UpdateGame()
+        self.updates += 1
+        self.tick += 1
+
+    def OnRender(self):
+        self.renders += 1
+        native_render_scene()
+        if (self.shot_tick is not None and not self.shot_taken
+                and self.shot_tick <= self.tick - 1):
+            app.Screenshot(str(E07_SHOT))
+            self.shot_taken = True
+            self.captures += 1
+        if self.exit_requested:
+            app.Exit()
+
+
+def native_interactive_run():
+    """OPENMT2_E07_MODE=native-interactive: live native 3C scene on the
+    synthetic map with native movement/camera (WASD/arrows + shift, mouse
+    drag orbit, Esc quit)."""
+    map_name = os.environ.get("OPENMT2_E07_MAP", NATIVE_LIVE_MAP)
+    spawn = NATIVE_LIVE_SPAWN
+    app.Create("OpenMT2 Testroom Native 3C", NATIVE_SCREEN_W, NATIVE_SCREEN_H, 1)
+    wndMgr.SetScreenSize(NATIVE_SCREEN_W, NATIVE_SCREEN_H)
+    import background
+    background.Initialize()
+    background.LoadMap(str(map_name), spawn[0], spawn[1], 0.0)
+    native_boot_actor(spawn)
+    app.SetCamera(NATIVE_LIVE_DISTANCE, NATIVE_LIVE_PITCH, 0.0,
+                  NATIVE_LIVE_HEIGHT)
+    scene = NativeLiveScene(NATIVE_LIVE_DISTANCE, NATIVE_LIVE_PITCH,
+                            NATIVE_LIVE_HEIGHT)
+    screen = (wndMgr.GetScreenWidth(), wndMgr.GetScreenHeight())
+    win = (wndMgr.GetWindowWidth(scene.hWnd), wndMgr.GetWindowHeight(scene.hWnd))
+    if screen != (NATIVE_SCREEN_W, NATIVE_SCREEN_H):
+        raise RuntimeError("native live: wndMgr screen size %s is not %dx%d"
+                           % (str(screen), NATIVE_SCREEN_W, NATIVE_SCREEN_H))
+    if win != (NATIVE_SCREEN_W, NATIVE_SCREEN_H):
+        raise RuntimeError("native live: window size %s is not %dx%d"
+                           % (str(win), NATIVE_SCREEN_W, NATIVE_SCREEN_H))
+    print("NATIVE live actor=%d map=%s spawn=%s ticks=%d shot=%s"
+          % (NATIVE_VID, map_name, str(spawn), E07_TICKS, E07_SHOT or "-"))
+    try:
+        app.Loop()
+    finally:
+        native_release_input(scene)
+    print("NATIVE live done ticks=%d renders=%d updates=%d captures=%d "
+          "reason=%s key_events=%d focus_lost=%d"
+          % (scene.tick, scene.renders, scene.updates, scene.captures,
+             scene.exit_reason, scene.key_events, scene.focus_lost))
 
 
 E07_MODE = os.environ.get("OPENMT2_E07_MODE", "")
@@ -2562,6 +2969,8 @@ if E07_MODE:
     try:
         if E07_MODE == "native":
             native_run()
+        elif E07_MODE == "native-interactive":
+            native_interactive_run()
         else:
             e07_run(E07_MODE)
     except Exception:

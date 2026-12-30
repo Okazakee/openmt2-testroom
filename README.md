@@ -35,8 +35,8 @@ commits and the reproduction procedure are in `REPRODUCE.md`.
 | `tools/make_synthetic_gr2.py`, `tools/make_animated_gr2.py`, `tools/make_actor_gr2.py`, `tools/make_map_tile.py` | their generators (`--check` verifies the committed assets) |
 | `e06_testroom.py` | the driver: `run` / `accept` / `selftest`, plus the four `c3_*` scenarios and `selftest-c3`; since Stage B2 the default `run` list is the 9 E06 + 4 c3 scenarios |
 | `run_testroom.sh` | thin wrapper: `run_testroom.sh run [scenario…]` |
-| `run_testroom_3c.sh` | E07 3C scene launcher: interactive mode on the desktop, or `--replay <sequence>` |
-| `goldens/<scenario>.png`, `goldens/SHA256SUMS` | the 13 accepted golden frames: the 9 E06 frames plus the 4 E07 3C goldens (`c3_move`, `c3_camera`, `c3_anim`, `c3_interactive`; 1024x768 RGB), captured from the synthetic scenes |
+| `run_testroom_3c.sh` | E07 3C scene launcher: legacy interactive mode on the desktop (default), `--native` for the native 3C live scene, or `--replay <sequence>` |
+| `goldens/<scenario>.png`, `goldens/SHA256SUMS` | the 16 accepted golden frames: the 9 E06 frames, the 4 E07 3C goldens (`c3_move`, `c3_camera`, `c3_anim`, `c3_interactive`) and the 3 native opt-in goldens (`c3_native_move`, `c3_native_map`, `c3_native_map_open`; 1024x768 RGB), captured from the synthetic scenes. The default run selection is still the 13 non-native scenarios; the three native goldens are compared only when those scenarios are named explicitly |
 | `ci/` | session and headless CI scripts plus the derived devkit Dockerfile |
 | `REPRODUCE.md` | tested revisions, build and run procedure on a fresh machine |
 
@@ -161,10 +161,11 @@ instead of being silently ignored.
 
 Stage B2 status: the four `c3_*` goldens are promoted (`goldens/c3_move.png`,
 `goldens/c3_camera.png`, `goldens/c3_anim.png`, `goldens/c3_interactive.png`;
-`goldens/` = 9 E06 + 4 c3, `sha256sum -c` 13/13 OK), they are part of the
-default run list and the headless CI selection (13 scenarios per backend,
-39 runs), and the only remaining closure item is the manual desktop evidence
-listed under "Host requirements and offline limits".
+`goldens/` holds 16 files = 9 E06 + 4 c3 + 3 native opt-in, `sha256sum -c`
+16/16 OK; the default selection stays the 13 non-native scenarios), they are
+part of the default run list and the headless CI selection (13 scenarios per
+backend, 39 runs), and the only remaining closure item is the manual desktop
+evidence listed under "Host requirements and offline limits".
 
 The same pack entry `pack/testroom/testroom.py` also carries the E07 3C
 (Character, Control, Camera) scene. Nothing of the E06 scenarios changes: with
@@ -394,11 +395,55 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
 
 - `c3_native_move` (step 1) and `c3_native_map` / `c3_native_map_open`
   (step 2) are native client scenarios on the `OPENMT2_E07_MODE=native`
-  path (`chrmgr`/`chr`/`player`, arrow DIKs through
-  `player.SetSingleDIKKeyState`, `app.UpdateGame` per rendered tick,
-  `chr.Deform`/`chr.Render`). They are not in the default 13-scenario
-  list; run them explicitly, e.g.
+  path (`chrmgr`/`chr`/`player`, logical key edges through one shared input
+  adapter, `player.SetSingleDIKKeyState`, `app.UpdateGame` once per update in
+  the window `OnUpdate` callback, `chr.Deform`/`chr.Render` only in
+  `OnRender`). They are not in the default 13-scenario list; run them
+  explicitly, e.g.
   `bash ci/e06_ci_headless.sh gl --run-only --scenarios "c3_native_map c3_native_map_open"`.
+- Native update/render split (trace schema `e07-native-trace-2`): one trace
+  row per update (`index`, `phase`, `key_state`, `key_edges`,
+  `goto_dispatch`, `engine_time`, `actor`, `camera`, `offline`), captured
+  tick ids refer to update ticks, and a skipped render neither changes
+  simulation state nor drops a row. The driver binds `key_state`/`key_edges`,
+  `goto` dispatches, capture ids/ticks and every numeric field to the
+  committed sequence plan, validates each capture is 1024x768 and rejects
+  duplicate capture ids; schema-1 traces (the archived spike evidence) still
+  validate on the fields they carry.
+- Native live mode: `./run_testroom_3c.sh --native` starts the same native 3C
+  actor on `pack/testroom/map` with W/A/S/D or arrow keys (Shift run) and
+  mouse-drag camera orbit through the same input adapter, Esc quit; the
+  legacy interactive scene stays the launcher default. A bounded headless
+  proof is `run_testroom_3c.sh --native --ticks 60 --shot native_live.tga`
+  (add `--run-dir`/`--build`/`--backend` as needed); focus loss, exit and
+  error paths clear every held DIK and the actor is deleted in a `finally`.
+- Pinned one-shot recipe for the three native scenarios on a branch worktree
+  (all paths explicit, nothing resolved from the default checkout):
+
+  ```bash
+  ROOT="${OPENMT2_ROOT:-$HOME/openmt2}"
+  HARNESS="$ROOT/worktrees/<branch>"          # the harness being read
+  E06_HARNESS="$HARNESS" \
+  E06_BUILD="$ROOT/work/native-20261229/bins/openmt2-gl" \
+  E06_GOLDEN_DIR="$HARNESS/goldens" \
+  E06_RUN_DIR="$ROOT/test-results/<run>" \
+    bash "$HARNESS/ci/e06_ci_headless.sh" gl --run-only \
+      --scenarios "c3_native_move c3_native_map c3_native_map_open"
+  ```
+
+  Without `E06_HARNESS` the wrapper reads the default checkout, without
+  `E06_GOLDEN_DIR` it compares against `test-results/e06-golden`, and without
+  `E06_BUILD` it uses the legacy `builds/client-*` binary (no native
+  bindings). `--backend vk|gles` needs the matching binary.
+- Pack manifest modes: `pack/testroom/manifest` (`version = 1`) lists the
+  committed sequences on the `sequences = ...` line; that is the current
+  mode and the driver refuses any scenario whose sequence is not listed or
+  whose sha256 differs from `ci/pack.SHA256SUMS`. Older manifests written
+  before the replay sequences (no `sequences` line, or a subset) are not
+  accepted by the replay driver: add the sequence name to the manifest and
+  the checksum entry in the same commit as the JSON. The single-scenario E06
+  mode (`OPENMT2_E07_MODE` unset, `OPENMT2_TESTROOM_SCENARIO=...`) does not
+  read the sequences line.
 - `c3_native_map` calls `background.Initialize()` and
   `background.LoadMap("pack/testroom/map", spawn_x, spawn_y, 0)` after
   `app.Create` and before the actor is spawned; `c3_native_map_open` uses
