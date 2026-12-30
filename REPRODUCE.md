@@ -18,6 +18,27 @@ fresh machine. The suite was executed end-to-end this way on 2026-12-27.
 
 ## Tested revisions
 
+### Current revisions — Phase 3 (2026-12-30)
+
+The revision tested by this testroom is the Phase 3 integration tuple:
+
+| Repo | Branch | Head |
+|---|---|---|
+| client | `integration/native-clients-20261229` | `33cac216a0debec57d936a63c28a67f618810874` |
+| neoeter | `integration/native-clients-20261229` | `41cb7d5678a273988438462bfd542642709f3706` |
+| neoeter-python | `integration/native-clients-20261229` | `df059d7152174a46f425c6b6bd82f1d01471fe7c` |
+| neoeter-dotnet | `integration/native-clients-20261229` | `a552e94f9770b72cc88782763a035ebd006094bc` |
+
+Built with the devkit image; binary sha256: GL `6f03a597a1606e8195878d4d0e5ac91fdd76cf6a2816b1f4150f41efb5c8ce1d`,
+GLES `93bdf4309fcca8a23f86198c9b8c5c73c4cdc477a15b82ad892984c6c3dd4e31`,
+VK `2d6970d72a43f3c11dd81c4af123be41d78c285030c6707d00910f3c65f44eca`.
+On this tuple the headless suite is 39/39 (13 scenarios x GL/VK/GLES).
+
+The tables below are the E06/E07 historical record of how the testroom was built;
+the branches named there are superseded by the integration branches above.
+
+### E06/E07 historical record
+
 Forks: `https://github.com/Okazakee/{client,neoeter,neoeter-python}.git`
 (remotes: `upstream` = `https://github.com/open-mt2/<repo>.git`). Every branch
 starts at a commit of the upstream `integration/dotnet-scripting` branch.
