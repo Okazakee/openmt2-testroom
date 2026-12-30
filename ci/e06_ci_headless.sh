@@ -265,11 +265,12 @@ if [ "${E06_HEADLESS_INNER:-}" != 1 ]; then
   forward_path_env E06_BUILD file ro
   forward_path_env E06_RUN_DIR dir rw
   if [ -n "${E06_TIMEOUT:-}" ]; then env_args+=(-e "E06_TIMEOUT=$E06_TIMEOUT"); fi
-  # P3-1/R10 S3b: the native clip-freeze negative control runs only when the
-  # caller asks for it explicitly; never set by default.
-  if [ -n "${OPENMT2_TESTROOM_MUTATE:-}" ]; then
-    env_args+=(-e "OPENMT2_TESTROOM_MUTATE=$OPENMT2_TESTROOM_MUTATE")
-  fi
+  # N-08: OPENMT2_TESTROOM_FIXED_STEP / OPENMT2_TESTROOM_MUTATE are NOT
+  # forwarded from the caller environment: they are native-scenario scoped and
+  # set explicitly by the driver only on the native child process (fixed-step
+  # on every native run, mutation only in the frozen-clip-negative regression,
+  # selected with --frozen-clip-negative).  Legacy E06/E07 runs never inherit
+  # them.
 
   # artifact dir: mapped path on argv + explicit rw mount of a FRESH staging
   # directory for this invocation (also when the target lives under ROOT).

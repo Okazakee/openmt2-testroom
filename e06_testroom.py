@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -1930,6 +1931,68 @@ def native_is_int(value):
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def native_strict_equal(got, want):
+    """Type-strict structural equality: True is never 1 and 17.0 is never 17."""
+    if isinstance(want, list):
+        if not isinstance(got, list) or len(got) != len(want):
+            return False
+        return all(native_strict_equal(g, w) for g, w in zip(got, want))
+    if want is None:
+        return got is None
+    if isinstance(want, bool):
+        return isinstance(got, bool) and got == want
+    if isinstance(want, str):
+        return isinstance(got, str) and got == want
+    if isinstance(want, int):
+        return native_is_int(got) and got == want
+    if isinstance(want, float):
+        return native_is_number(got) and float(got) == want
+    return type(got) is type(want) and got == want
+
+
+def native_expected_time_ms(index):
+    """Engine custom clock (ms) after `index + 1` fixed steps: 17/16 alternating."""
+    return int(16.5 * index + 17.0 - 0.5 * (index % 2))
+
+
+def native_expected_time(index):
+    return round(native_expected_time_ms(index) / 1000.0, 6)
+
+
+def native_capture_plan_problems(sequence):
+    """N-05 preflight: capture plan must have unique, in-range ticks."""
+    problems = []
+    captures = sequence.get("captures", [])
+    if not isinstance(captures, list):
+        return ["sequence captures is not a list"]
+    total = sum(int(ph["ticks"]) for ph in sequence.get("phases", []))
+    last = -1
+    seen_ids = {}
+    seen_names = {}
+    for entry in captures:
+        if not isinstance(entry, dict):
+            problems.append("capture entry %r is not an object" % (entry,))
+            continue
+        tick = entry.get("tick")
+        if not native_is_int(tick) or tick < 0 or tick >= total:
+            problems.append("capture %r has an out-of-range tick %r"
+                            % (entry.get("id"), tick))
+            continue
+        if tick == last:
+            problems.append("capture tick %d is used twice (duplicate tick rejected)"
+                            % tick)
+        elif tick < last:
+            problems.append("capture tick %d is not increasing" % tick)
+        last = tick
+        if entry.get("id") in seen_ids:
+            problems.append("capture id %r is used twice" % (entry.get("id"),))
+        seen_ids[entry.get("id")] = True
+        if entry.get("name") in seen_names:
+            problems.append("capture name %r is used twice" % (entry.get("name"),))
+        seen_names[entry.get("name")] = True
+    return problems
+
+
 def native_phase_rows(ticks, sequence, phase_id):
     index = 0
     for phase in sequence["phases"]:
@@ -1991,24 +2054,36 @@ def native_frame_diff(a_png, b_png, tol=8):
     return sum(hist[tol + 1:])
 
 
-def validate_native_trace(doc, name, sequence, seq_sha):
-    """Schema, identity and the plan-bound replay contract (N-02).
+def validate_native_trace(doc, name, sequence, seq_sha, archived=False):
+    """Schema, identity and the plan-bound replay contract (N-02, B-03).
 
-    Every logged input/capture/dispatch field the driver later reasons about
-    is bound here to the committed sequence plan: key states and key edges,
-    goto dispatches and destination, capture ids/ticks/names.  Schema-1
-    traces (the archived spike evidence) are validated on the fields they
-    carry; schema-2 traces must carry key_edges and goto_dispatch too.
+    A FRESH run (archived=False: run/accept) must produce schema
+    `e07-native-trace-3`; schema 1/2 are refused for fresh execution and are
+    only read through the explicit archive path (archived=True), where the
+    later fields stay optional.  Every logged input/capture/dispatch field the
+    driver later reasons about is bound here to the committed sequence plan:
+    key states and key edges (type-strict: True is not 1), goto dispatches
+    (the null goto_dispatch field must be PRESENT on every row) and
+    destination, capture ids/ticks/names; a fresh trace must also follow the
+    exact 17/16 ms fixed-step engine clock from tick zero.
     """
     problems = []
     if not isinstance(doc, dict):
         return ["trace is not a JSON object"]
     schema = doc.get("schema")
-    if schema not in NATIVE_TRACE_SCHEMAS:
-        problems.append("trace schema %r is not one of %r"
-                        % (schema, list(NATIVE_TRACE_SCHEMAS)))
-    strict = schema in ("e07-native-trace-2", "e07-native-trace-3")
-    schema3 = (schema == "e07-native-trace-3")
+    if archived:
+        if schema not in NATIVE_TRACE_SCHEMAS:
+            problems.append("trace schema %r is not one of %r"
+                            % (schema, list(NATIVE_TRACE_SCHEMAS)))
+        strict = schema in ("e07-native-trace-2", "e07-native-trace-3")
+        schema3 = (schema == "e07-native-trace-3")
+    else:
+        if schema != NATIVE_TRACE_SCHEMA:
+            problems.append("fresh native execution requires trace schema %r, got %r "
+                            "(schemas 1/2 are archive-only)"
+                            % (NATIVE_TRACE_SCHEMA, schema))
+        strict = True
+        schema3 = True
     if doc.get("scenario") != name:
         problems.append("trace scenario %r is not %r" % (doc.get("scenario"), name))
     meta = doc.get("sequence") or {}
@@ -2046,18 +2121,27 @@ def validate_native_trace(doc, name, sequence, seq_sha):
             if rec.get("phase") != plan["phase"]:
                 problems.append("tick %d phase %r is not %r"
                                 % (index, rec.get("phase"), plan["phase"]))
-            if rec.get("key_state") != plan["keys"]:
+            if not native_strict_equal(rec.get("key_state"), plan["keys"]):
                 problems.append("tick %d key_state %r is not the plan keys %r"
                                 % (index, rec.get("key_state"), plan["keys"]))
             if strict or "key_edges" in rec:
                 want_edges = native_expected_edges(prev_keys, plan["keys"])
-                if rec.get("key_edges") != want_edges:
+                if not native_strict_equal(rec.get("key_edges"), want_edges):
                     problems.append("tick %d key_edges %r are not the plan edges %r"
                                     % (index, rec.get("key_edges"), want_edges))
-            if strict or "goto_dispatch" in rec:
-                if rec.get("goto_dispatch") != plan["goto_dispatch"]:
+            if strict and "goto_dispatch" not in rec:
+                problems.append("tick %d has no goto_dispatch field (must be present, "
+                                "null when no dispatch)" % index)
+            elif strict or "goto_dispatch" in rec:
+                got_dispatch = rec.get("goto_dispatch")
+                if got_dispatch is not None and (
+                        not isinstance(got_dispatch, list) or len(got_dispatch) != 2
+                        or not all(native_is_int(v) for v in got_dispatch)):
+                    problems.append("tick %d goto_dispatch %r is not null or [x, y] "
+                                    "integers" % (index, got_dispatch))
+                elif not native_strict_equal(got_dispatch, plan["goto_dispatch"]):
                     problems.append("tick %d goto_dispatch %r is not the plan dispatch %r"
-                                    % (index, rec.get("goto_dispatch"),
+                                    % (index, got_dispatch,
                                        plan["goto_dispatch"]))
             prev_keys = plan["keys"]
         actor = rec.get("actor")
@@ -2103,6 +2187,12 @@ def validate_native_trace(doc, name, sequence, seq_sha):
         else:
             if prev_time is not None and etime < prev_time:
                 problems.append("tick %d engine_time %r goes backwards" % (index, etime))
+            if not archived:
+                want_time = native_expected_time(index)
+                if abs(float(etime) - want_time) > 2e-6:
+                    problems.append("tick %d engine_time %r is not the fixed-step "
+                                    "17/16 ms schedule (%r)"
+                                    % (index, etime, want_time))
             prev_time = etime
         offline = rec.get("offline")
         if not isinstance(offline, dict) or not native_is_int(offline.get("connected")):
@@ -2242,6 +2332,14 @@ def native_anim_trace_checks(doc, ticks, sequence, add):
     clip_numeric = bool(clip) and all(native_is_number(v) for v in clip)
     monotonic = clip_numeric and all(
         clip[i] > clip[i - 1] for i in range(1, len(clip)))
+    # B-03: the clip clock is the engine fixed-step clock: first sample 17 ms,
+    # then alternating 16/17 ms steps (the same schedule as engine_time).
+    schedule = (clip_numeric
+                and all(abs(float(clip[i]) - native_expected_time(i)) <= 2e-6
+                        for i in range(len(clip))))
+    aligned = (clip_numeric and all(
+        abs(float(clip[i]) - float(ticks[i].get("engine_time", -1.0))) <= 2e-6
+        for i in range(len(clip))))
     phases = []
     pos = 0
     for phase in sequence["phases"]:
@@ -2274,9 +2372,12 @@ def native_anim_trace_checks(doc, ticks, sequence, add):
         and q["clip_advance"] >= 0.15 for q in moving)
     add("clip_time_advances",
         {"monotonic": True, "step_seconds": list(NATIVE_CLIP_STEP),
-         "min_hold_advance": 0.15},
-        {"monotonic": monotonic, "phases": phases},
-        monotonic and all(q["steps_ok"] for q in phases) and moving_ok)
+         "fixed_step_schedule": "17,16 ms from tick zero",
+         "clip_equals_engine_time": True, "min_hold_advance": 0.15},
+        {"monotonic": monotonic, "schedule": schedule, "aligned": aligned,
+         "phases": phases},
+        monotonic and schedule and aligned
+        and all(q["steps_ok"] for q in phases) and moving_ok)
 
     pose_ok = bool(phases) and all(
         q["pose_range"] >= 0.5 for q in phases if q["ticks"] >= 4)
@@ -2310,10 +2411,14 @@ def native_anim_trace_checks(doc, ticks, sequence, add):
         {"phases": together}, any(q["advances"] for q in together))
 
 
-def native_trace_checks(doc, name, sequence):
-    """Independent assertions re-evaluated from the trace alone."""
+def native_trace_checks(doc, name, sequence, archived=False):
+    """Independent assertions re-evaluated from the trace alone.
+
+    A fresh run (archived=False) always evaluates the animation witness; the
+    archived path (archived=True) keeps schema-1/2 traces readable without
+    the schema-3 fields."""
     if isinstance(sequence.get("map"), dict):
-        return native_map_trace_checks(doc, name, sequence)
+        return native_map_trace_checks(doc, name, sequence, archived=archived)
     checks = []
 
     def add(label, expected, actual, passed):
@@ -2433,10 +2538,11 @@ def native_trace_checks(doc, name, sequence):
     add("engine_time_monotonic", {"seconds": ">= 0.5"}, {"elapsed": round(times[-1] - times[0], 4)},
         monotonic and (times[-1] - times[0]) >= 0.5)
 
-    if doc.get("schema") == "e07-native-trace-3":
+    anim_required = (not archived) or doc.get("schema") == "e07-native-trace-3"
+    if anim_required:
         native_anim_trace_checks(doc, ticks, sequence, add)
     required = list(NATIVE_SCENE_ASSERTIONS)
-    if doc.get("schema") == "e07-native-trace-3":
+    if anim_required:
         required += NATIVE_ANIM_SCENE_ASSERTIONS
     scene_failed = [a["name"] for a in doc.get("assertions", []) if not a.get("pass")]
     present = {a.get("name") for a in doc.get("assertions", [])}
@@ -2447,7 +2553,7 @@ def native_trace_checks(doc, name, sequence):
     return checks
 
 
-def native_map_trace_checks(doc, name, sequence):
+def native_map_trace_checks(doc, name, sequence, archived=False):
     """Independent assertions re-evaluated from the map trace alone."""
     checks = []
 
@@ -2749,12 +2855,13 @@ def native_map_trace_checks(doc, name, sequence):
         {"elapsed": round(times[-1] - times[0], 4)},
         monotonic and (times[-1] - times[0]) >= 2.0)
 
-    if doc.get("schema") == "e07-native-trace-3":
+    anim_required = (not archived) or doc.get("schema") == "e07-native-trace-3"
+    if anim_required:
         native_anim_trace_checks(doc, ticks, sequence, add)
     required = [n for n in NATIVE_MAP_SCENE_ASSERTIONS
                 if n not in ("wall_blocks_advance", "wall_open_crosses")]
     required.append("wall_blocks_advance" if block else "wall_open_crosses")
-    if doc.get("schema") == "e07-native-trace-3":
+    if anim_required:
         required += NATIVE_ANIM_SCENE_ASSERTIONS
     scene_failed = [a["name"] for a in doc.get("assertions", []) if not a.get("pass")]
     present = {a.get("name") for a in doc.get("assertions", [])}
@@ -2765,12 +2872,87 @@ def native_map_trace_checks(doc, name, sequence):
     return checks
 
 
-def run_native(name, accept=False, candidate=False):
-    """Run one native witness scenario: client run, trace validation, checks."""
+FROZEN_CLIP_EXPECTED_FAILED = ["clip_time_advances", "locomotion_with_clip",
+                               "pose_advances", "scene_assertions"]
+
+
+def native_evidence_checks(trace, sequence, log_text):
+    """B-03 runtime gate: the schema-3 evidence contract on every fresh run.
+
+    Counts: trace `renders == updates == ticks == plan`, captures requested ==
+    completed == planned captures with no misses; the process log reports the
+    same counters plus exactly one extra exit-only render after trace
+    finalization.  The exact 17/16 ms engine clock and the clip clock alignment
+    are enforced by validate_native_trace and clip_time_advances."""
+    checks = []
+
+    def add(label, expected, actual, passed):
+        checks.append({"name": label, "expected": expected, "actual": actual,
+                       "pass": bool(passed)})
+
+    add("trace_schema_fresh", {"schema": NATIVE_TRACE_SCHEMA},
+        {"schema": trace.get("schema")},
+        trace.get("schema") == NATIVE_TRACE_SCHEMA)
+
+    plan_caps = len(sequence.get("captures", []))
+    plan_ticks = sum(int(ph["ticks"]) for ph in sequence.get("phases", []))
+    counts = trace.get("counts")
+    counts_ok = False
+    if isinstance(counts, dict):
+        keys = ("ticks", "plan", "updates", "renders", "captures",
+                "captures_requested", "captures_completed", "captures_missed")
+        if all(native_is_int(counts.get(k)) for k in keys):
+            counts_ok = (counts["ticks"] == plan_ticks == counts["plan"]
+                         == counts["updates"] == counts["renders"]
+                         == len(trace.get("ticks") or [])
+                         and counts["captures"] == counts["captures_completed"]
+                         == counts["captures_requested"] == plan_caps
+                         and counts["captures_missed"] == 0)
+    add("counts_render_per_tick",
+        {"ticks": plan_ticks, "updates": plan_ticks, "renders": plan_ticks,
+         "captures_requested": plan_caps, "captures_completed": plan_caps,
+         "captures_missed": 0},
+        counts, counts_ok)
+
+    done = [l for l in log_text.splitlines() if l.startswith("NATIVE done ")]
+    parsed = None
+    if len(done) == 1:
+        m = re.match(r"^NATIVE done ticks=(\d+) renders=(\d+) updates=(\d+) "
+                     r"captures=(\d+) requested=(\d+) completed=(\d+) "
+                     r"missed=(\d+) reason=(\S*)$", done[0])
+        if m:
+            parsed = {k: int(m.group(i + 1)) for i, k in enumerate(
+                ("ticks", "renders", "updates", "captures", "requested",
+                 "completed", "missed"))}
+    log_ok = False
+    if parsed is not None and isinstance(counts, dict):
+        log_ok = (parsed["ticks"] == counts.get("ticks")
+                  and parsed["updates"] == counts.get("updates")
+                  and parsed["renders"] == counts.get("renders", -1) + 1
+                  and parsed["captures"] == counts.get("captures_completed")
+                  and parsed["requested"] == plan_caps
+                  and parsed["completed"] == plan_caps
+                  and parsed["missed"] == 0)
+    add("done_log_counts",
+        {"exit_only_extra_render": 1,
+         "log": "ticks=updates, renders=counts.renders+1, captures=completed"},
+        {"lines": done[:1], "parsed": parsed}, log_ok)
+    return checks
+
+
+def run_native(name, accept=False, candidate=False, mutate=False):
+    """Run one native witness scenario: client run, trace validation, checks.
+
+    Fresh execution is fail-closed (B-03): the trace must be schema 3, the
+    plan/capture/clock/counts contract and the animation witness are mandatory,
+    and the golden may be staged (accept) only when every gate passed.
+    `mutate=True` sets OPENMT2_TESTROOM_MUTATE=1 for this child process only
+    (the frozen-clip negative); the caller environment never forwards the
+    native flags."""
     from PIL import Image
     res = {"scenario": name, "kind": "native", "exit_code": -1, "timed_out": False,
            "seconds": 0.0, "checks": [], "captures": [], "trace": None,
-           "scene_assertions": [], "problems": []}
+           "scene_assertions": [], "problems": [], "mutate": bool(mutate)}
     problem = validate_run_dir()
     if problem:
         res["problems"].append(problem)
@@ -2789,6 +2971,12 @@ def run_native(name, accept=False, candidate=False):
         res["problems"].append("sequence %s schema/id mismatch" % seq_file.name)
         res["ok"] = False
         return res
+    plan_problems = native_capture_plan_problems(sequence)
+    if plan_problems:
+        res["problems"].extend("capture plan: " + p for p in plan_problems)
+        res["ok"] = False
+        res["error"] = plan_problems[0]
+        return res
     state_dir = RUN_DIR / C3_STATE_DIR
     state_dir.mkdir(exist_ok=True)
     trace_path = state_dir / (name + ".json")
@@ -2804,6 +2992,12 @@ def run_native(name, accept=False, candidate=False):
                                        % (entry["name"], exc))
     log = RUN_DIR / "logs" / (name + ".log")
     env = dict(os.environ)
+    # N-08: the native flags are scoped to this native child and set explicitly;
+    # inherited values (fixed-step/mutate/break) are dropped first.
+    for flag in ("OPENMT2_TESTROOM_MUTATE", "OPENMT2_TESTROOM_BREAK",
+                 "OPENMT2_TESTROOM_FIXED_STEP", "OPENMT2_E07_MUTATE",
+                 "OPENMT2_E07_BREAK"):
+        env.pop(flag, None)
     env.update({
         "LD_LIBRARY_PATH": str(RUN_DIR / "runtime"),
         "OPENMT2_TESTROOM": "1",
@@ -2813,6 +3007,8 @@ def run_native(name, accept=False, candidate=False):
         "OPENMT2_E07_SEQUENCE": seq_file.name,
         "OPENMT2_TESTROOM_FIXED_STEP": "1",
     })
+    if mutate:
+        env["OPENMT2_TESTROOM_MUTATE"] = "1"
     started = time.time()
     timed_out = False
     with open(log, "wb") as out:
@@ -2866,6 +3062,8 @@ def run_native(name, accept=False, candidate=False):
         except ValueError as exc:
             res["problems"].append("trace is not valid JSON: %s" % exc)
     if trace is not None:
+        # B-03: a fresh execution must be schema 3; the archive path is the
+        # only reader for schema 1/2 traces (check-archive).
         trace_problems = validate_native_trace(trace, name, sequence, seq_sha)
         res["trace"]["problems"] = trace_problems
         res["trace"]["valid"] = not trace_problems
@@ -2888,6 +3086,7 @@ def run_native(name, accept=False, candidate=False):
                 "hold_wall_end_y": wall_rows[-1] if wall_rows else None,
             }
         checks = native_trace_checks(trace, name, sequence)
+        checks.extend(native_evidence_checks(trace, sequence, log_text))
         res["checks"] = checks
         for check in checks:
             if not check["pass"]:
@@ -3006,13 +3205,20 @@ def run_native(name, accept=False, candidate=False):
         elif golden_png is None:
             res["golden"] = "refused: golden capture %s missing" % golden_id
         else:
-            # N-04: stage the candidate; main() promotes it only after the
-            # scenario gates AND the aggregate (wall pair) check pass.
+            # N-04/N-07: stage the candidate with a manifest (sha256, bytes);
+            # main() promotes the validated whole set only after every gate.
             stage_dir = RUN_DIR / "golden-candidates"
             stage_dir.mkdir(parents=True, exist_ok=True)
             staged = stage_dir / (name + ".png")
             Image.open(golden_png).save(staged)
+            manifest = {"scenario": name, "candidate": staged.name,
+                        "sha256": hashlib.sha256(staged.read_bytes()).hexdigest(),
+                        "bytes": staged.stat().st_size,
+                        "golden_capture": golden_id}
+            (stage_dir / (name + ".manifest.json")).write_text(
+                json.dumps(manifest, indent=1, sort_keys=True))
             res["golden_candidate"] = str(staged)
+            res["golden_manifest"] = manifest
             res["golden"] = "staged"
     elif golden_png is not None:
         if golden_file.is_file():
@@ -3035,6 +3241,171 @@ def run_native(name, accept=False, candidate=False):
                  and not script_errors and not callback_failures and bool(golden_ok))
     return res
 
+
+def native_state_rows(doc):
+    """Rows that must be identical between the positive and frozen-clip runs."""
+    rows = []
+    for rec in doc.get("ticks", []):
+        rows.append({
+            "index": rec.get("index"), "phase": rec.get("phase"),
+            "key_state": rec.get("key_state"), "key_edges": rec.get("key_edges"),
+            "goto_dispatch": rec.get("goto_dispatch"),
+            "engine_time": rec.get("engine_time"),
+            "actor": rec.get("actor"), "camera": rec.get("camera"),
+            "motion": rec.get("motion"), "offline": rec.get("offline"),
+        })
+    return rows
+
+
+def frozen_clip_negative(name="c3_native_move"):
+    """Required regression: the real frozen-clip negative (B-01/N-08).
+
+    Runs the positive scenario, then the same scenario with the native clip
+    freeze (OPENMT2_TESTROOM_MUTATE=1, fixed-step) and asserts:
+      * the frozen trace is a valid fresh schema-3 trace;
+      * exactly the expected check IDs fail: clip_time_advances, pose_advances,
+        locomotion_with_clip and the aggregate scene_assertions;
+      * actor, camera, engine clock, key edges, goto dispatch and motion identity
+        are identical to the positive run (actor state preserved);
+      * the frozen run is red (exit 3, ok False, golden not matched).
+    Writes <run_dir>/frozen-clip-negative.json and returns 0 only when all hold.
+    """
+    # The regression runs in its own scratch run dir under <run_dir> so the
+    # positive trace/captures/log of the normal run step are never overwritten.
+    global RUN_DIR
+    main_run_dir = RUN_DIR
+    scratch = main_run_dir / "frozen-clip-negative"
+    if scratch.exists():
+        shutil.rmtree(scratch)
+    (scratch / "logs").mkdir(parents=True)
+    (scratch / "frames").mkdir(exist_ok=True)
+    (scratch / CAPTURE_DIR).mkdir(exist_ok=True)
+    for link, target in (("openmt2", BUILD), ("pack", PACK),
+                         ("runtime", RUNTIME), ("lib", LIB_REAL)):
+        (scratch / link).symlink_to(target)
+    texset = PACK / "testroom" / "textureset"
+    if texset.is_dir():
+        (scratch / "textureset").symlink_to(texset)
+    RUN_DIR = scratch
+    pos_doc = None
+    neg_doc = None
+    try:
+        res_pos = run_native(name)
+        pos_trace_path = RUN_DIR / C3_STATE_DIR / (name + ".json")
+        pos_raw = pos_trace_path.read_bytes() if pos_trace_path.is_file() else None
+        if pos_raw is not None:
+            (RUN_DIR / C3_STATE_DIR / (name + ".positive.json")).write_bytes(pos_raw)
+            try:
+                pos_doc = json.loads(pos_raw)
+            except ValueError:
+                pos_doc = None
+        pos_log = RUN_DIR / "logs" / (name + ".log")
+        if pos_log.is_file():
+            shutil.copyfile(pos_log, RUN_DIR / "logs" / (name + ".positive.log"))
+        res_neg = run_native(name, mutate=True)
+        neg_trace_path = RUN_DIR / C3_STATE_DIR / (name + ".json")
+        neg_raw = neg_trace_path.read_bytes() if neg_trace_path.is_file() else None
+        if neg_raw is not None:
+            (RUN_DIR / C3_STATE_DIR / (name + ".frozen-clip.json")).write_bytes(neg_raw)
+            try:
+                neg_doc = json.loads(neg_raw)
+            except ValueError:
+                neg_doc = None
+        neg_log = RUN_DIR / "logs" / (name + ".log")
+        if neg_log.is_file():
+            shutil.copyfile(neg_log, RUN_DIR / "logs" / (name + ".frozen-clip.log"))
+        # the canonical state/ and logs/ names stay the positive run
+        if pos_raw is not None:
+            (RUN_DIR / C3_STATE_DIR / (name + ".json")).write_bytes(pos_raw)
+        if (RUN_DIR / "logs" / (name + ".positive.log")).is_file():
+            shutil.copyfile(RUN_DIR / "logs" / (name + ".positive.log"),
+                            RUN_DIR / "logs" / (name + ".log"))
+    finally:
+        RUN_DIR = main_run_dir
+    checks = []
+
+    def add(label, passed, detail):
+        checks.append({"name": label, "pass": bool(passed), "detail": detail})
+
+    pos_checks = {c["name"]: c for c in res_pos.get("checks", [])}
+    neg_checks = {c["name"]: c for c in res_neg.get("checks", [])}
+    neg_failed = sorted(n for n, c in neg_checks.items() if not c.get("pass"))
+    pos_failed = sorted(n for n, c in pos_checks.items() if not c.get("pass"))
+    add("positive_green",
+        res_pos.get("ok") is True and (res_pos.get("trace") or {}).get("valid") is True
+        and not pos_failed,
+        {"ok": res_pos.get("ok"), "exit": res_pos.get("exit_code"),
+         "failed": pos_failed, "golden": res_pos.get("golden")})
+    add("negative_trace_valid_schema3",
+        (res_neg.get("trace") or {}).get("valid") is True and isinstance(neg_doc, dict)
+        and neg_doc.get("schema") == NATIVE_TRACE_SCHEMA,
+        {"valid": (res_neg.get("trace") or {}).get("valid"),
+         "problems": (res_neg.get("trace") or {}).get("problems")})
+    add("negative_failed_check_ids", neg_failed == FROZEN_CLIP_EXPECTED_FAILED,
+        {"failed": neg_failed, "expected": FROZEN_CLIP_EXPECTED_FAILED})
+    add("negative_scene_assertions_failed",
+        isinstance(neg_doc, dict)
+        and sorted((neg_doc.get("exit") or {}).get("failed") or [])
+        == sorted(FROZEN_CLIP_EXPECTED_FAILED[:3])
+        and (neg_doc.get("exit") or {}).get("reason") in ("phases", "assertions_failed"),
+        {"exit": (neg_doc or {}).get("exit")})
+    add("negative_red",
+        res_neg.get("exit_code") == 3 and res_neg.get("ok") is False
+        and res_neg.get("golden") not in ("matched", "written")
+        and res_neg.get("matches_golden") is not True,
+        {"exit": res_neg.get("exit_code"), "ok": res_neg.get("ok"),
+         "golden": res_neg.get("golden"), "sim": res_neg.get("similarity")})
+    state_ok = (isinstance(pos_doc, dict) and isinstance(neg_doc, dict)
+                and native_state_rows(pos_doc) == native_state_rows(neg_doc)
+                and bool(neg_doc.get("ticks")))
+    add("actor_state_preserved", state_ok,
+        {"rows": len((pos_doc or {}).get("ticks", [])),
+         "negative_rows": len((neg_doc or {}).get("ticks", [])),
+         "clip_time_negative_ticks": sorted({r.get("clip_time")
+                                             for r in (neg_doc or {}).get("ticks", [])})[:3]})
+    ok = all(c["pass"] for c in checks)
+    out = {"scenario": name, "ok": ok,
+           "positive_trace_sha256": (res_pos.get("trace") or {}).get("sha256"),
+           "negative_trace_sha256": (res_neg.get("trace") or {}).get("sha256"),
+           "checks": checks}
+    (main_run_dir / "frozen-clip-negative.json").write_text(json.dumps(out, indent=1))
+    print("FROZEN-CLIP negative scenario=%s: %s" % (name, "PASS" if ok else "FAIL"))
+    for c in checks:
+        print("  %-32s %s%s" % (c["name"], "PASS" if c["pass"] else "FAIL",
+                                "" if c["pass"] else "  %r" % (c["detail"],)))
+    return 0 if ok else 1
+
+
+def check_archived_traces(name, paths):
+    """Read-only validation of archived native traces (schemas 1/2/3).
+
+    The ONLY reader that accepts schema-1/2 traces: fresh run/accept refuse
+    them (B-03)."""
+    seq_file, seq_sha, seq_problems = c3_sequence_paths(name)
+    if seq_problems:
+        print("archive-check: %s" % seq_problems[0], file=sys.stderr)
+        return 2
+    sequence = json.loads(seq_file.read_text())
+    rc = 0
+    for path in paths:
+        doc = None
+        try:
+            doc = json.loads(Path(path).read_text())
+        except (OSError, ValueError) as exc:
+            print("archive-check %s: unreadable (%s)" % (path, exc))
+            rc = 1
+            continue
+        problems = validate_native_trace(doc, name, sequence, seq_sha, archived=True)
+        checks = native_trace_checks(doc, name, sequence, archived=True)
+        failed = [c["name"] for c in checks if not c.get("pass")]
+        ok = not problems and not failed
+        print("archive-check %-60s schema=%-18s %s%s"
+              % (path, doc.get("schema") if isinstance(doc, dict) else None,
+                 "PASS" if ok else "FAIL",
+                 "" if ok else " problems=%s failed=%s" % (problems[:2], failed[:4])))
+        if not ok:
+            rc = 1
+    return rc
 
 def selftest_c3_accept_refusals():
     """accept must refuse a c3 golden unless every gate passed."""
@@ -3382,20 +3753,180 @@ def selftest_postrun_validation():
     return checks
 
 
-def promote_native_goldens(results, golden_dir):
-    """N-04: write staged native goldens only when every gate passed."""
-    ok_all = all(r.get("ok") for r in results)
+NATIVE_PAIR = ("c3_native_map", "c3_native_map_open")
+
+
+def selftest_native_probe():
+    """S3c real-client probe: N-06 getter bounds and the B-02 alias stub.
+
+    Runs the native probe scene (`OPENMT2_E07_MODE=native-probe`) with the
+    real client: chr.GetBonePosition must return None (no assert, no crash)
+    before any deform, for a large/negative model index and for an unknown
+    bone, a valid pose after UpdateGame+Deform, and the shared adapter must
+    keep the logical "up" action held while Up is down after W is released."""
+    checks = []
+    log = RUN_DIR / "logs" / "native-probe.log"
+    env = dict(os.environ)
+    for flag in ("OPENMT2_TESTROOM_MUTATE", "OPENMT2_TESTROOM_BREAK",
+                 "OPENMT2_TESTROOM_FIXED_STEP", "OPENMT2_E07_MUTATE",
+                 "OPENMT2_E07_BREAK"):
+        env.pop(flag, None)
+    env.update({
+        "LD_LIBRARY_PATH": str(RUN_DIR / "runtime"),
+        "OPENMT2_TESTROOM": "1",
+        "OPENMT2_PYTHON_STDLIB": str(LIB_REAL),
+        "OPENMT2_TESTROOM_RUN_DIR": str(RUN_DIR),
+        "OPENMT2_E07_MODE": "native-probe",
+    })
+    timed_out = False
+    with open(log, "wb") as out:
+        proc = subprocess.Popen(["./openmt2"], cwd=str(RUN_DIR), env=env, stdout=out,
+                                stderr=out, start_new_session=True)
+        try:
+            proc.wait(timeout=TIMEOUT)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+    text = log.read_text(errors="replace")
+    lines = [l for l in text.splitlines() if l.startswith("NATIVE probe ")]
+    ok_line = lines[-1] if lines else ""
+    want = ("large_model=None", "negative_model=None",
+            "missing_bone=None", "alias_ok=1", "ok=1")
+    passed = (not timed_out and proc.returncode == 0 and bool(ok_line)
+              and all(w in ok_line for w in want))
+    if not passed:
+        print("native probe detail: rc=%s timed_out=%s line=%s"
+              % (proc.returncode, timed_out, ok_line or text[-200:]))
+    checks.append(("native probe: N-06 getter bounds + adapter alias stub pass",
+                   passed))
+    return checks
+
+
+def promote_native_goldens(results, golden_dir, manifest_path=None):
+    """N-07: promote staged native goldens as one validated, atomic batch.
+
+    Rules (all fail closed, nonzero with no partially promoted state):
+      * every scenario gate and the aggregate (wall pair) gate must pass;
+      * any native promotion requires the full wall pair staged and green, so
+        a single-map accept can never bypass the pair review;
+      * the WHOLE set is validated before any write: every candidate exists,
+        is a readable 1024x768 PNG and its sha256 matches the staging manifest;
+      * candidates are copied to temp names, then renamed into place; on any
+        copy/rename error the earlier targets are removed and the previous
+        goldens restored;
+      * the promoted manifest (sha256/size per golden) is written for review
+        (default <run_dir>/golden-promotion-manifest.json), never into the
+        golden directory itself.
+    Returns True when nothing needed promoting or the batch was written.
+    """
     for r in results:
-        if r.get("kind") != "native" or r.get("golden") != "staged":
-            continue
-        cand = r.get("golden_candidate")
-        if not ok_all or not cand or not Path(cand).is_file():
-            r["golden"] = ("refused: aggregate/scenario gates failed; candidate kept at %s"
-                           % (cand,))
-            continue
-        golden_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(cand, golden_dir / (r["scenario"] + ".png"))
-        r["golden"] = "written"
+        if r.get("kind") == "native" and r.get("golden") == "staged":
+            r.setdefault("golden", "staged")
+    staged = [r for r in results
+              if r.get("kind") == "native" and r.get("golden") == "staged"]
+    if not staged:
+        return True
+    problems = []
+    if not all(r.get("ok") for r in results):
+        problems.append("aggregate/scenario gates failed")
+    by_name = {r.get("scenario"): r for r in results if r.get("kind") == "native"}
+    missing_pair = [n for n in NATIVE_PAIR
+                    if n not in by_name or by_name[n].get("golden") != "staged"
+                    or by_name[n].get("ok") is not True]
+    if missing_pair:
+        problems.append("native promotion requires the full wall pair "
+                        "(unstaged or not green: %s)" % ", ".join(missing_pair))
+    plans = []
+    if not problems:
+        from PIL import Image
+        for r in staged:
+            cand = r.get("golden_candidate")
+            path = Path(cand) if cand else None
+            if path is None or not path.is_file():
+                problems.append("%s: staged candidate missing (%r)"
+                                % (r.get("scenario"), cand))
+                continue
+            try:
+                im = Image.open(path)
+                im.load()
+                if list(im.size) != NATIVE_FRAME_SIZE:
+                    problems.append("%s: candidate is %r, not %r"
+                                    % (r.get("scenario"), list(im.size),
+                                       NATIVE_FRAME_SIZE))
+            except Exception as exc:
+                problems.append("%s: candidate is not a readable PNG (%s)"
+                                % (r.get("scenario"), exc.__class__.__name__))
+                continue
+            sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            recorded = (r.get("golden_manifest") or {}).get("sha256")
+            if recorded is not None and recorded != sha:
+                problems.append("%s: candidate sha256 changed since staging"
+                                % r.get("scenario"))
+                continue
+            plans.append((r, path, sha))
+    if problems:
+        detail = "; ".join(problems[:3])
+        for r in staged:
+            r["golden"] = ("refused: %s; candidate kept at %s"
+                           % (detail, r.get("golden_candidate")))
+        return False
+    golden_dir.mkdir(parents=True, exist_ok=True)
+    backups = {}
+    temps = []
+    written = []
+    try:
+        for r, path, sha in plans:
+            target = golden_dir / (r["scenario"] + ".png")
+            if target.exists() or target.is_symlink():
+                backup = golden_dir / (r["scenario"] + ".png.prev-s3c")
+                shutil.copyfile(target, backup)
+                backups[target] = backup
+            temp = golden_dir / (r["scenario"] + ".png.new-s3c")
+            shutil.copyfile(path, temp)
+            temps.append((r, temp, target, sha))
+        manifest = {}
+        for r, temp, target, sha in temps:
+            os.replace(temp, target)
+            written.append(target)
+            manifest[r["scenario"]] = {"sha256": sha,
+                                       "bytes": target.stat().st_size}
+        for backup in backups.values():
+            backup.unlink()
+        if manifest_path is None:
+            manifest_path = RUN_DIR / "golden-promotion-manifest.json"
+        Path(manifest_path).write_text(
+            json.dumps({"promoted": manifest}, indent=1, sort_keys=True))
+        for r in staged:
+            r["golden"] = "written"
+        return True
+    except Exception as exc:
+        for target in written:
+            try:
+                if target.exists():
+                    target.unlink()
+            except OSError:
+                pass
+        for target, backup in backups.items():
+            try:
+                if backup.exists():
+                    os.replace(backup, target)
+            except OSError:
+                pass
+        for _r, temp, _target, _sha in temps:
+            try:
+                if temp.exists():
+                    temp.unlink()
+            except OSError:
+                pass
+        detail = "promotion failed (%s); previous goldens restored" % exc.__class__.__name__
+        for r in staged:
+            r["golden"] = ("refused: %s; candidate kept at %s"
+                           % (detail, r.get("golden_candidate")))
+        return False
 
 
 def native_synthetic_trace(name, sequence, seq_sha):
@@ -3407,7 +3938,6 @@ def native_synthetic_trace(name, sequence, seq_sha):
             {"id": cap["id"], "name": cap["name"]})
     ticks = []
     prev_keys = []
-    etime = 0.0
     for index, plan in enumerate(rows):
         ticks.append({
             "index": index,
@@ -3415,7 +3945,7 @@ def native_synthetic_trace(name, sequence, seq_sha):
             "key_state": plan["keys"],
             "key_edges": native_expected_edges(prev_keys, plan["keys"]),
             "goto_dispatch": plan["goto_dispatch"],
-            "engine_time": round(etime, 6),
+            "engine_time": native_expected_time(index),
             "actor": {"vid": 1, "has": 1, "x": 100.0, "y": 200.0, "z": 0.0,
                       "yaw": 0.0},
             "camera": {"params": [700.0, 24.0, 0.0, 95.0],
@@ -3425,12 +3955,12 @@ def native_synthetic_trace(name, sequence, seq_sha):
             "motion": ({"index": 3 if plan["keys"] else 1,
                         "key": 16777984 if plan["keys"] else 16777472,
                         "type": 2 if plan["keys"] else 1}),
-            "clip_time": round(0.017 + index * 0.0165, 6),
+            "clip_time": native_expected_time(index),
             "pose": [0.0, 0.0, round(0.25 * index, 6)],
             "captures": list(caps_by_tick.get(index, [])),
         })
         prev_keys = plan["keys"]
-        etime += 0.016
+    planned = len(native_expected_captures(sequence))
     return {
         "schema": NATIVE_TRACE_SCHEMA,
         "scenario": name,
@@ -3439,6 +3969,10 @@ def native_synthetic_trace(name, sequence, seq_sha):
         "framebuffer": list(NATIVE_FRAME_SIZE),
         "goto": native_expected_goto(sequence),
         "captures": native_expected_captures(sequence),
+        "counts": {"ticks": len(rows), "plan": len(rows),
+                   "updates": len(rows), "renders": len(rows),
+                   "captures": planned, "captures_requested": planned,
+                   "captures_completed": planned, "captures_missed": 0},
         "ticks": ticks,
     }
 
@@ -3459,6 +3993,10 @@ def selftest_native_trace_contract():
 
         def bad(doc):
             return bool(validate_native_trace(doc, name, sequence, seq_sha))
+
+        def archived_bad(doc):
+            return bool(validate_native_trace(doc, name, sequence, seq_sha,
+                                              archived=True))
 
         checks.append(("native trace contract %s: plan trace validates" % name,
                        not bad(clone())))
@@ -3542,7 +4080,8 @@ def selftest_native_trace_contract():
         doc["ticks"][0]["pose"] = [0.0, 0.0]
         checks.append(("native trace contract %s: pose shape tamper fails" % name,
                        bad(doc)))
-        # archived schema-1 traces keep validating without the later fields
+        # archived schema-1 traces: refused for fresh execution, readable
+        # only through the explicit archive path (B-03)
         doc = clone()
         doc["schema"] = "e07-native-trace-1"
         for rec in doc["ticks"]:
@@ -3551,37 +4090,190 @@ def selftest_native_trace_contract():
             rec.pop("motion", None)
             rec.pop("clip_time", None)
             rec.pop("pose", None)
-        checks.append(("native trace contract %s: schema-1 trace validates" % name,
-                       not bad(doc)))
-    # N-04: staged native candidates are promoted only when every gate passed
+        checks.append(("native trace contract %s: schema-1 refused fresh" % name,
+                       bad(doc)))
+        checks.append(("native trace contract %s: schema-1 reads as archive" % name,
+                       not archived_bad(doc)))
+        # schema-2 downgrade of a fresh trace (B-03: strip the animation
+        # fields and set counts.renders=1): fresh execution must refuse it,
+        # the archive reader may still read it.
+        doc = clone()
+        doc["schema"] = "e07-native-trace-2"
+        for rec in doc["ticks"]:
+            rec.pop("motion", None)
+            rec.pop("clip_time", None)
+            rec.pop("pose", None)
+        doc["counts"]["renders"] = 1
+        checks.append(("native trace contract %s: schema-2 downgrade refused fresh" % name,
+                       bad(doc)))
+        checks.append(("native trace contract %s: schema-2 downgrade reads as archive" % name,
+                       not archived_bad(doc)))
+        # strictness: bool is not an integer key edge
+        doc = clone()
+        target = None
+        for rec in doc["ticks"]:
+            if rec["key_edges"]:
+                rec["key_edges"][0][1] = True
+                target = rec
+                break
+        checks.append(("native trace contract %s: bool key edge fails" % name,
+                       target is not None and bad(doc)))
+        # strictness: the null goto_dispatch field must be PRESENT
+        doc = clone()
+        target = None
+        for rec in doc["ticks"]:
+            if rec["goto_dispatch"] is None:
+                del rec["goto_dispatch"]
+                target = rec
+                break
+        checks.append(("native trace contract %s: missing null goto_dispatch fails" % name,
+                       target is not None and bad(doc)))
+        # strictness: bool in a goto destination fails
+        if native_expected_goto(sequence):
+            doc = clone()
+            for rec in doc["ticks"]:
+                if rec["goto_dispatch"] is not None:
+                    rec["goto_dispatch"] = [True, 0]
+                    break
+            checks.append(("native trace contract %s: bool goto dispatch fails" % name,
+                           bad(doc)))
+        # exact 17/16 ms engine clock tamper
+        doc = clone()
+        doc["ticks"][3]["engine_time"] = round(doc["ticks"][3]["engine_time"] + 0.005, 6)
+        checks.append(("native trace contract %s: engine clock off-schedule fails" % name,
+                       bad(doc)))
+        # clip clock: the same exact schedule is mandatory in the anim checks
+        doc = clone()
+        doc["ticks"][10]["clip_time"] = round(doc["ticks"][10]["clip_time"] + 0.004, 6)
+        got = []
+        native_anim_trace_checks(doc, doc["ticks"], sequence,
+                                 lambda *args: got.append(args))
+        anim_failed = [a[0] for a in got if not a[3]]
+        checks.append(("native trace contract %s: clip clock off-schedule fails "
+                       "clip_time_advances" % name,
+                       "clip_time_advances" in anim_failed))
+        # B-03 evidence gate: counts renders==updates==ticks and the exit-only
+        # extra render in the log
+        log = ("NATIVE done ticks=%d renders=%d updates=%d captures=%d requested=%d "
+               "completed=%d missed=%d reason=phases\n"
+               % (len(base["ticks"]), base["counts"]["renders"] + 1,
+                  base["counts"]["updates"], len(base["captures"]),
+                  len(base["captures"]), len(base["captures"]), 0))
+        ev = native_evidence_checks(base, sequence, log)
+        checks.append(("native evidence %s: clean synthetic evidence passes" % name,
+                       all(c["pass"] for c in ev)))
+        doc = clone()
+        doc["counts"]["renders"] = 1
+        ev = native_evidence_checks(doc, sequence, log)
+        checks.append(("native evidence %s: counts renders tamper fails" % name,
+                       any(not c["pass"] for c in ev)))
+        bad_log = log.replace("renders=%d" % (base["counts"]["renders"] + 1),
+                              "renders=%d" % base["counts"]["renders"])
+        ev = native_evidence_checks(base, sequence, bad_log)
+        checks.append(("native evidence %s: missing exit-only render in log fails" % name,
+                       any(not c["pass"] for c in ev)))
+        # N-05: duplicate capture ticks are rejected in preflight
+        seq_dup = json.loads(json.dumps(sequence))
+        caps = seq_dup.get("captures") or []
+        if len(caps) >= 2:
+            caps[1]["tick"] = caps[0]["tick"]
+        checks.append(("native capture plan %s: duplicate capture tick refused" % name,
+                       bool(native_capture_plan_problems(seq_dup))
+                       if len(caps) >= 2 else True))
+    # N-04/N-07: staged native candidates are promoted only as a validated,
+    # paired, atomic batch
     import tempfile
     tmp = Path(tempfile.mkdtemp(prefix="selftest-native-promote-"))
-    cand_ok = tmp / "cand-ok.png"
-    cand_bad = tmp / "cand-bad.png"
-    cand_ok.write_bytes(b"staged-golden-a")
-    cand_bad.write_bytes(b"staged-golden-b")
+    cand_move = tmp / "cand-move.png"
+    cand_map = tmp / "cand-map.png"
+    cand_open = tmp / "cand-open.png"
+    from PIL import Image as _Image
+    for cand, color in ((cand_move, (255, 0, 0)), (cand_map, (0, 255, 0)),
+                        (cand_open, (0, 0, 255))):
+        _Image.new("RGB", tuple(NATIVE_FRAME_SIZE), color).save(cand)
     gold_dir = tmp / "goldens"
-    results = [
-        {"scenario": "c3_native_move", "kind": "native", "ok": True,
-         "golden": "staged", "golden_candidate": str(cand_ok)},
-        {"scenario": "c3_native_map_open", "kind": "native", "ok": False,
-         "golden": "staged", "golden_candidate": str(cand_bad)},
-    ]
-    promote_native_goldens(results, gold_dir)
+
+    def staged_set(ok=True):
+        return [
+            {"scenario": "c3_native_move", "kind": "native", "ok": ok,
+             "golden": "staged", "golden_candidate": str(cand_move)},
+            {"scenario": "c3_native_map", "kind": "native", "ok": ok,
+             "golden": "staged", "golden_candidate": str(cand_map)},
+            {"scenario": "c3_native_map_open", "kind": "native", "ok": ok,
+             "golden": "staged", "golden_candidate": str(cand_open)},
+        ]
+
+    results = staged_set(ok=True)
+    results[2]["ok"] = False
+    promoted = promote_native_goldens(results, gold_dir, manifest_path=tmp / "m1.json")
     checks.append(("native accept: aggregate failure promotes nothing",
-                   not gold_dir.exists()
-                   and results[0]["golden"].startswith("refused")
-                   and results[1]["golden"].startswith("refused")))
-    results[0]["ok"] = True
-    results[0]["golden"] = "staged"
-    results[1]["ok"] = True
-    results[1]["golden"] = "staged"
-    promote_native_goldens(results, gold_dir)
-    checks.append(("native accept: all gates pass promotes both",
-                   (gold_dir / "c3_native_move.png").read_bytes() == b"staged-golden-a"
-                   and (gold_dir / "c3_native_map_open.png").read_bytes() == b"staged-golden-b"
-                   and results[0]["golden"] == "written"
-                   and results[1]["golden"] == "written"))
+                   promoted is False and not gold_dir.exists()
+                   and all(r["golden"].startswith("refused") for r in results)))
+
+    # single-map bypass: the pair is required for ANY native promotion
+    results = [staged_set(ok=True)[1]]
+    promoted = promote_native_goldens(results, gold_dir, manifest_path=tmp / "m2.json")
+    checks.append(("native accept: single-map promotion is refused (pair required)",
+                   promoted is False and not gold_dir.exists()
+                   and results[0]["golden"].startswith("refused")))
+
+    # missing candidate: the whole set is validated before any write
+    results = staged_set(ok=True)
+    missing = tmp / "gone.png"
+    results[0]["golden_candidate"] = str(missing)
+    promoted = promote_native_goldens(results, gold_dir, manifest_path=tmp / "m3.json")
+    checks.append(("native accept: missing candidate refuses the whole set",
+                   promoted is False and not gold_dir.exists()
+                   and all(r["golden"].startswith("refused") for r in results)))
+
+    # full pair present: promotes the whole set atomically + manifest
+    results = staged_set(ok=True)
+    promoted = promote_native_goldens(results, gold_dir, manifest_path=tmp / "m4.json")
+    manifest = json.loads((tmp / "m4.json").read_text()) if (tmp / "m4.json").is_file() else {}
+    checks.append(("native accept: paired set promotes atomically with manifest",
+                   promoted is True
+                   and (gold_dir / "c3_native_move.png").read_bytes() == cand_move.read_bytes()
+                   and (gold_dir / "c3_native_map.png").read_bytes() == cand_map.read_bytes()
+                   and (gold_dir / "c3_native_map_open.png").read_bytes() == cand_open.read_bytes()
+                   and all(r["golden"] == "written" for r in results)
+                   and sorted(manifest.get("promoted", {}).keys())
+                   == ["c3_native_map", "c3_native_map_open", "c3_native_move"]))
+
+    # copy/rename failure: previous goldens restored, nothing partial remains
+    before_map = (gold_dir / "c3_native_map.png").read_bytes()
+    before_open = (gold_dir / "c3_native_map_open.png").read_bytes()
+    blocker = gold_dir / "c3_native_map_open.png.new-s3c"
+    blocker.mkdir()  # a directory at the temp name makes the copy fail
+    results = staged_set(ok=True)
+    promoted = promote_native_goldens(results, gold_dir, manifest_path=tmp / "m5.json")
+    checks.append(("native accept: promotion failure rolls back cleanly",
+                   promoted is False
+                   and (gold_dir / "c3_native_map.png").read_bytes() == before_map
+                   and (gold_dir / "c3_native_map_open.png").read_bytes() == before_open
+                   and not (gold_dir / "c3_native_move.png.new-s3c").exists()
+                   and blocker.is_dir()
+                   and all(r["golden"].startswith("refused") for r in results)))
+    blocker.rmdir()
+
+    # archived reads: the explicit archive path accepts schema 1/2 traces
+    seq_file, seq_sha, seq_problems = c3_sequence_paths("c3_native_move")
+    if not seq_problems:
+        seq = json.loads(seq_file.read_text())
+        arch = native_synthetic_trace("c3_native_move", seq, seq_sha)
+        arch1 = json.loads(json.dumps(arch))
+        arch1["schema"] = "e07-native-trace-1"
+        for rec in arch1["ticks"]:
+            rec.pop("key_edges", None)
+            rec.pop("goto_dispatch", None)
+            rec.pop("motion", None)
+            rec.pop("clip_time", None)
+            rec.pop("pose", None)
+        checks.append(("archive path reads a schema-1 trace",
+                       not validate_native_trace(arch1, "c3_native_move", seq, seq_sha,
+                                                 archived=True)
+                       and bool(validate_native_trace(arch1, "c3_native_move", seq,
+                                                      seq_sha))))
+
     shutil.rmtree(str(tmp), ignore_errors=True)
     return checks
 
@@ -3605,8 +4297,21 @@ def selftest():
     checks.append(("deliberate visual regression fails the golden", r["ok"] is False
                    and r.get("matches_golden") is False
                    and r.get("similarity", 100.0) < MIN_SIMILARITY))
+    # N-08: explicit env parsing: "false", "0" and whitespace must NOT enable
+    # the legacy mutation/break controls (previously any non-empty non-"0" did).
+    for label, value in (("false", "false"), ("0", "0"), ("whitespace", "   ")):
+        os.environ["OPENMT2_TESTROOM_MUTATE"] = value
+        os.environ["OPENMT2_TESTROOM_BREAK"] = value
+        try:
+            r = run_scenario("ui_2d")
+        finally:
+            del os.environ["OPENMT2_TESTROOM_MUTATE"]
+            del os.environ["OPENMT2_TESTROOM_BREAK"]
+        checks.append(("env value %r is off for legacy mutate/break" % label,
+                       r["ok"] is True and r.get("matches_golden") is True))
     checks.extend(selftest_accept_refusals())
     checks.extend(selftest_postrun_validation())
+    checks.extend(selftest_native_probe())
     checks.extend(selftest_native_trace_contract())
     for label, passed in checks:
         print("selftest %-44s %s" % (label, "PASS" if passed else "FAIL"))
@@ -3635,15 +4340,52 @@ def main():
     if mode == "selftest-c3":
         prepare()
         return selftest_c3()
+    if mode == "frozen-clip-negative":
+        prepare()
+        target = args[0] if args else "c3_native_move"
+        if target not in NATIVE_SCENARIOS:
+            print("e06_testroom: frozen-clip-negative needs a native scenario, got %r"
+                  % target, file=sys.stderr)
+            return 2
+        return frozen_clip_negative(target)
+    if mode == "archive-check":
+        if len(args) < 2:
+            print("usage: e06_testroom.py archive-check <native-scenario> <trace.json> [...]",
+                  file=sys.stderr)
+            return 2
+        return check_archived_traces(args[0], args[1:])
     if mode not in ("run", "accept"):
-        sys.exit("usage: e06_testroom.py run|accept|selftest|selftest-c3 [--candidate] "
-                 "[scenario ...]")
+        sys.exit("usage: e06_testroom.py run|accept|selftest|selftest-c3|"
+                 "frozen-clip-negative|archive-check [--candidate] [scenario ...]")
     known = list(SCENARIOS) + list(C3_SCENARIOS) + list(NATIVE_SCENARIOS)
     unknown = [n for n in names if n not in known]
     if unknown:
         print("e06_testroom: unknown scenario(s): %s (known: %s)"
               % (", ".join(unknown), ", ".join(known)), file=sys.stderr)
         return 2
+    # N-07: promotion scope.  accept is legacy-only or native-only, never a
+    # mixed set, and any native promotion requires the full wall pair so a
+    # single-map accept can never bypass the pair gate.
+    if mode == "accept":
+        native_req = [n for n in names if n in NATIVE_SCENARIOS]
+        other_req = [n for n in names if n not in NATIVE_SCENARIOS]
+        if native_req and other_req:
+            print("e06_testroom: accept is legacy-only or native-only; refusing the "
+                  "mixed set: %s" % ", ".join(names), file=sys.stderr)
+            return 2
+        if native_req:
+            missing = [n for n in ("c3_native_map", "c3_native_map_open")
+                       if n not in native_req]
+            if missing:
+                print("e06_testroom: native accept requires the full wall pair "
+                      "c3_native_map + c3_native_map_open (missing: %s); N-07 "
+                      "single-map accept is refused" % ", ".join(missing),
+                      file=sys.stderr)
+                return 2
+        if native_req:
+            print("e06_testroom: native accept set %s; review the staged candidates "
+                  "and manifests under %s/golden-candidates before promoting"
+                  % (", ".join(names), RUN_DIR))
     prepare()
     results = []
     for name in names:
@@ -3685,10 +4427,11 @@ def main():
                "sample_tolerance": SAMPLE_TOLERANCE, "candidate": candidate,
                "ok": all(r["ok"] for r in results), "results": results}
     if mode == "accept":
-        # N-04: promote staged native candidates only after the aggregate
-        # gates (scenario gates + wall pair check) passed
-        promote_native_goldens(results, GOLDEN_DIR)
-        summary["ok"] = all(r["ok"] for r in results)
+        # N-04/N-07: promote the staged native candidates only as one
+        # validated, paired, atomic batch after the aggregate gates passed
+        promoted = promote_native_goldens(results, GOLDEN_DIR)
+        summary["promoted"] = bool(promoted)
+        summary["ok"] = all(r["ok"] for r in results) and bool(promoted)
         summary["results"] = results
     (RUN_DIR / "result.json").write_text(json.dumps(summary, indent=1))
     for r in results:

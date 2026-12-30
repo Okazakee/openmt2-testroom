@@ -22,6 +22,10 @@ OFFLINE=1
 DO_SELFTEST=1
 DO_RUN=1
 CANDIDATE=0
+# S3c/N-08: optional required regression step - the real frozen-clip negative
+# (positive vs OPENMT2_TESTROOM_MUTATE=1 on c3_native_move).  Needs a client
+# with the S3b+ native readbacks and the native goldens.
+DO_FROZEN=0
 # Per-scenario wall-clock cap. The slowest scenario is c3_move on the software
 # renderers: ~7 s GL, ~26 s GLES, ~35-40 s Vulkan (lavapipe) on the 4-core VM,
 # so the former 40 s default sat on the boundary and a loaded host could kill
@@ -34,6 +38,7 @@ usage() {
   cat <<'EOF'
 usage: e06_ci.sh [--label NAME] [--artifacts DIR] [--scenarios "a b c"]
                  [--selftest-only] [--run-only] [--no-unshare] [--timeout S]
+                 [--candidate] [--frozen-clip-negative]
 env: E06_RUN_DIR E06_GOLDEN_DIR E06_BUILD E06_STDLIB E06_TIMEOUT  (driver knobs)
      XDG_RUNTIME_DIR + WAYLAND_DISPLAY                           (session display)
 exit: 0 all green | 1 a test failed | 2 preflight/config error
@@ -49,6 +54,7 @@ while [ $# -gt 0 ]; do
     --run-only) DO_SELFTEST=0; shift ;;
     --no-unshare) OFFLINE=0; shift ;;
     --candidate) CANDIDATE=1; shift ;;
+    --frozen-clip-negative) DO_FROZEN=1; shift ;;
     --timeout) TIMEOUT=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1 (try --help)" ;;
@@ -149,6 +155,7 @@ echo "   build=$BUILD golden=$GOLDEN_DIR stdlib=$STDLIB timeout=${TIMEOUT}s"
 
 rc_selftest=0
 rc_run=0
+rc_frozen=0
 if [ "$DO_SELFTEST" = 1 ]; then
   echo "== selftest (negative controls)"
   run_driver selftest
@@ -163,12 +170,25 @@ if [ "$DO_RUN" = 1 ]; then
   rc_run=$?
   echo "== run rc=$rc_run"
 fi
+if [ "$DO_FROZEN" = 1 ]; then
+  echo "== frozen-clip negative regression (c3_native_move)"
+  run_driver frozen-clip-negative c3_native_move
+  rc_frozen=$?
+  echo "== frozen-clip-negative rc=$rc_frozen"
+fi
 
 # ---- archive ---------------------------------------------------------------
 archive() {
   [ -n "$ARTIFACT_DIR" ] || return 0
   echo "== archiving into $ARTIFACT_DIR"
   [ -f "$RUN_DIR/result.json" ] && cp -f "$RUN_DIR/result.json" "$ARTIFACT_DIR/"
+  # S3c frozen-clip negative evidence (isolated scratch run dir)
+  [ -f "$RUN_DIR/frozen-clip-negative.json" ] && cp -f "$RUN_DIR/frozen-clip-negative.json" "$ARTIFACT_DIR/"
+  if [ -d "$RUN_DIR/frozen-clip-negative" ]; then
+    mkdir -p "$ARTIFACT_DIR/frozen-clip-negative"
+    cp -a "$RUN_DIR/frozen-clip-negative/state" "$RUN_DIR/frozen-clip-negative/logs" \
+      "$ARTIFACT_DIR/frozen-clip-negative/" 2>/dev/null || true
+  fi
   local d f s
   # state/ holds the D6 traces ($RUN_DIR/state/<scenario>.json): the trace is
   # the deterministic contract of the 3C suite and travels with the bundle
@@ -197,7 +217,7 @@ archive() {
     echo "openmt2_root: $ROOT"
     echo "e06_harness: $HARNESS"
     echo "offline_unshare: $OFFLINE"
-    echo "exit: selftest=$rc_selftest run=$rc_run"
+    echo "exit: selftest=$rc_selftest run=$rc_run frozen_clip_negative=$rc_frozen"
     echo "binary: $BUILD"
     sha256sum "$BUILD" "$DRIVER" 2>/dev/null || true
     echo "run_dir: $RUN_DIR"
@@ -223,8 +243,8 @@ archive() {
 
 archive
 
-if [ "$rc_selftest" != 0 ] || [ "$rc_run" != 0 ]; then
-  echo "e06_ci: FAILED (selftest rc=$rc_selftest run rc=$rc_run)"
+if [ "$rc_selftest" != 0 ] || [ "$rc_run" != 0 ] || [ "$rc_frozen" != 0 ]; then
+  echo "e06_ci: FAILED (selftest rc=$rc_selftest run rc=$rc_run frozen rc=$rc_frozen)"
   exit 1
 fi
 echo "e06_ci: OK label=$LABEL"

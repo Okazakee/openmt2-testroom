@@ -14,15 +14,30 @@ SCENARIO = os.environ.get("OPENMT2_TESTROOM_SCENARIO", "clear")
 SHOT = os.environ.get("OPENMT2_TESTROOM_SHOT", "testroom-frame.tga")
 
 
+def env_flag(name):
+    """N-08 explicit env boolean: unset, empty, whitespace-only, 0, false,
+    no, off and any unrecognised value are off; only 1, true, yes and on
+    (case-insensitive, surrounding whitespace ignored) are on.  Latched once
+    at script startup by the module constants below."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return False
+    return str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+
+LEGACY_BREAK = env_flag("OPENMT2_TESTROOM_BREAK")
+LEGACY_MUTATE = env_flag("OPENMT2_TESTROOM_MUTATE")
+
+
 def draw_2d_panel():
     """Filled bars and an outline in the interface pass (real renderer path)."""
-    if os.environ.get("OPENMT2_TESTROOM_BREAK"):
+    if LEGACY_BREAK:
         # negative control: a callback that raises must fail the scenario
         grpImage.SetScale(None, 1.0, 1.0)
     grp.SetInterfaceRenderState()
     grp.SetDiffuseColor(1.0, 0.25, 0.30, 1.0)
     grp.RenderBar(80, 80, 320, 180)
-    if not os.environ.get("OPENMT2_TESTROOM_MUTATE"):
+    if not LEGACY_MUTATE:
         grp.SetDiffuseColor(0.15, 0.80, 0.50, 1.0)
         grp.RenderBar(240, 200, 320, 180)
     grp.SetDiffuseColor(1.0, 0.85, 0.25, 1.0)
@@ -75,7 +90,7 @@ TEXT = None
 def draw_text():
     if TEXT is None:
         return
-    if os.environ.get("OPENMT2_TESTROOM_MUTATE"):
+    if LEGACY_MUTATE:
         # negative control: a frame without the text must fail the exact sample
         return
     grpText.Render(TEXT)
@@ -133,7 +148,7 @@ MODEL = None
 def draw_model():
     if MODEL is None:
         return
-    if os.environ.get("OPENMT2_TESTROOM_MUTATE"):
+    if LEGACY_MUTATE:
         # negative control: a frame without the model must fail the assertions
         return
     # Same camera as ui_3d, plus the scene lights the real client installs at
@@ -186,7 +201,7 @@ def scenario_animation():
     print("testroom: thing %r" % (ANIM,))
     if ANIM is None:
         return 0
-    if not os.environ.get("OPENMT2_TESTROOM_MUTATE"):
+    if not LEGACY_MUTATE:
         grpThing.RegisterMotion(ANIM, 0, "anim_quad.gr2")
         grpThing.SetMotion(ANIM, 0, 0.0, 0, 1.0)
     # negative control (OPENMT2_TESTROOM_MUTATE): no motion control is bound,
@@ -250,7 +265,7 @@ def draw_input():
 def scenario_input():
     global PROBE
     PROBE = InputProbe()
-    if not os.environ.get("OPENMT2_TESTROOM_MUTATE"):
+    if not LEGACY_MUTATE:
         # negative control (OPENMT2_TESTROOM_MUTATE): dispatch nothing
         wndMgr.RunKeyDown(KEY_SAMPLE)
         wndMgr.RunKeyUp(KEY_SAMPLE)
@@ -350,8 +365,9 @@ E07_STATE_DIR = "state"
 #   OPENMT2_E07_BREAK=1     drop the first dispatched movement key_down
 #   OPENMT2_E07_MUTATE=draw do not draw the actor (state stays valid)
 #   OPENMT2_E07_MUTATE=pose freeze the sampled animation local time at 0
-E07_BREAK = os.environ.get("OPENMT2_E07_BREAK", "")
-E07_MUTATE = os.environ.get("OPENMT2_E07_MUTATE", "")
+E07_BREAK = env_flag("OPENMT2_E07_BREAK")
+_E07_MUTATE_RAW = os.environ.get("OPENMT2_E07_MUTATE")
+E07_MUTATE = "" if _E07_MUTATE_RAW is None else str(_E07_MUTATE_RAW).strip().lower()
 # interactive smoke knobs: OPENMT2_E07_TICKS > 0 bounds the manual loop and
 # OPENMT2_E07_SHOT arms one capture on its last tick (both off by default, so
 # a manual run is unbounded and captures nothing)
@@ -725,7 +741,7 @@ def e07_dispatch(commands):
     dispatched = []
     dropped = []
     for command in commands:
-        if (E07_BREAK == "1" and not E07_BREAK_STATE["done"]
+        if (E07_BREAK and not E07_BREAK_STATE["done"]
                 and command[0] == "key_down" and command[1] in E07_MOVE_KEYS):
             # negative control: drop one movement event before dispatch.  The
             # trace records the dropped command, the observed edge count differs
@@ -1701,15 +1717,17 @@ NATIVE_ENV = (("wait", "pack/testroom/actor_wait.msa"),
               ("walk", "pack/testroom/actor_move.msa"),
               ("run", "pack/testroom/actor_move.msa"))
 # Logical native keys shared by the live (window callbacks) and replay
-# (sequence plan) paths.  One logical key drives the DIK pair the client
-# understands: W and the up arrow are the same "up" move, shift is "run".
-NATIVE_KEY_NAMES = ("up", "down", "left", "right", "run")
+# (sequence plan) paths.  One logical action owns the DIK pair the client
+# understands: W and the up arrow are the same "up" move (likewise S/Down,
+# A/Left, D/Right).  There is NO run modifier: the engine DIK route
+# (CPythonPlayerInput::NEW_SetSingleDIKKeyState) consumes only the four
+# arrows, so Shift has no native semantics and is not advertised (deferred).
+NATIVE_KEY_NAMES = ("up", "down", "left", "right")
 NATIVE_DIK_GROUPS = {
     "up": ("DIK_W", "DIK_UP"),
     "down": ("DIK_S", "DIK_DOWN"),
     "left": ("DIK_A", "DIK_LEFT"),
     "right": ("DIK_D", "DIK_RIGHT"),
-    "run": ("DIK_LSHIFT", "DIK_RSHIFT"),
 }
 
 
@@ -1736,56 +1754,82 @@ def native_dik_groups():
 class NativeInputAdapter(object):
     """The single input seam of the native 3C path (live and replay).
 
-    The caller only sets the desired logical held set (`set_held` for the
-    replay plan, `press`/`release` for the window key callbacks); `sync()` is
-    the one writer of player.SetSingleDIKKeyState and emits every press or
-    release edge exactly once (releases before presses, canonical order).
-    `clear()` releases every held DIK (focus loss, exit, error teardown).
+    Held PHYSICAL DIKs are tracked; each logical action is derived from them
+    (B-02 aliasing): an action stays held while ANY of its DIKs is physically
+    down, so with W and Up both down a W keyup does NOT release the "up"
+    action.  The live window callbacks call `press_dik`/`release_dik` with the
+    physical DIK; the replay plan calls `set_held` with the logical set.
+    `sync()` diffs the derived actions against what the engine was last told
+    and emits every press or release edge exactly once (releases before
+    presses, canonical order) through `sink.SetSingleDIKKeyState` (the player
+    module; a testroom probe may pass a recording stub).  `clear()` releases
+    every held DIK (focus loss, exit, error teardown).
     """
 
-    def __init__(self):
+    def __init__(self, sink=None):
         self.groups = native_dik_groups()
+        self.sink = player if sink is None else sink
         self.by_dik = {}
         for name in NATIVE_KEY_NAMES:
             for dik in self.groups[name]:
                 self.by_dik[int(dik)] = name
-        self.held = []
+        self.physical = set()
         self.applied = []
 
     def logical_for_dik(self, dik):
         return self.by_dik.get(int(dik))
 
+    def press_dik(self, dik):
+        key = int(dik)
+        if key in self.by_dik:
+            self.physical.add(key)
+
+    def release_dik(self, dik):
+        self.physical.discard(int(dik))
+
+    def held_actions(self):
+        held = []
+        for name in NATIVE_KEY_NAMES:
+            if any(int(dik) in self.physical for dik in self.groups[name]):
+                held.append(name)
+        return held
+
     def set_held(self, names):
-        wanted = []
+        physical = set()
         for name in NATIVE_KEY_NAMES:
             if name in names:
-                wanted.append(name)
-        self.held = wanted
+                for dik in self.groups[name]:
+                    physical.add(int(dik))
+        self.physical = physical
 
     def press(self, name):
-        if name not in self.held:
-            self.held = [k for k in NATIVE_KEY_NAMES if k in self.held or k == name]
+        if name in NATIVE_KEY_NAMES:
+            for dik in self.groups[name]:
+                self.physical.add(int(dik))
 
     def release(self, name):
-        self.held = [k for k in self.held if k != name]
+        if name in NATIVE_KEY_NAMES:
+            for dik in self.groups[name]:
+                self.physical.discard(int(dik))
 
     def clear(self):
-        self.held = []
+        self.physical = set()
 
     def sync(self):
-        """Apply the held-set diff to the engine; return the edges emitted."""
+        """Apply the held-action diff to the engine; return the edges emitted."""
+        held = self.held_actions()
         edges = []
         for name in self.applied:
-            if name not in self.held:
+            if name not in held:
                 for dik in self.groups[name]:
-                    player.SetSingleDIKKeyState(dik, 0)
+                    self.sink.SetSingleDIKKeyState(dik, 0)
                 edges.append([name, 0])
-        for name in self.held:
+        for name in held:
             if name not in self.applied:
                 for dik in self.groups[name]:
-                    player.SetSingleDIKKeyState(dik, 1)
+                    self.sink.SetSingleDIKKeyState(dik, 1)
                 edges.append([name, 1])
-        self.applied = list(self.held)
+        self.applied = list(held)
         return edges
 
 
@@ -1865,8 +1909,9 @@ def native_read_sequence(name):
         cap_id = entry.get("id")
         if isinstance(tick, bool) or not isinstance(tick, int) or tick < 0 or tick >= total:
             raise RuntimeError("native: capture tick %r out of range" % (tick,))
-        if tick < last_tick:
-            raise RuntimeError("native: capture ticks are not in order (tick %d)" % tick)
+        if tick <= last_tick:
+            raise RuntimeError("native: capture ticks must be strictly increasing; "
+                               "tick %d repeats or goes back (N-05)" % tick)
         last_tick = tick
         if (not isinstance(shot, basestring) or "/" in shot or ".." in shot
                 or not shot.endswith(".tga")):
@@ -1924,6 +1969,8 @@ class NativeScene(object):
         self.captures_by_tick = {}
         for entry in sequence.get("captures", []):
             self.captures_by_tick.setdefault(entry["tick"], []).append(entry)
+        self.captures_requested = len(sequence.get("captures", []))
+        self.capture_misses = []
         self.pending_captures = []
         for entry in sequence.get("captures", []):
             self.pending_captures.append({"tick": int(entry["tick"]),
@@ -2069,19 +2116,31 @@ class NativeScene(object):
         self.finish()
 
     def flush_captures(self):
-        """Render phase: take the captures whose update tick has run."""
-        for entry in self.pending_captures:
-            if entry["tick"] > self.last_update_tick:
-                continue
-            app.Screenshot(entry["name"])
-            self.captures += 1
-            rec = self.rec_by_tick.get(entry["tick"])
-            if rec is not None:
-                rec["captures"].append({"id": entry["id"], "name": entry["name"]})
-            self.capture_log.append({"tick": entry["tick"], "id": entry["id"],
-                                     "name": entry["name"]})
-        self.pending_captures = [e for e in self.pending_captures
-                                 if e["tick"] > self.last_update_tick]
+        """Render phase: take the ONE capture due at the last update tick.
+
+        N-05: the client keeps a single deferred capture slot, so only one
+        screenshot may be requested per render; capture ticks are unique in
+        the plan (rejected in preflight and in native_read_sequence) and a
+        capture whose tick was already passed without a render is recorded as
+        a miss instead of being queued behind a later update."""
+        while (self.pending_captures
+               and self.pending_captures[0]["tick"] < self.last_update_tick):
+            missed = self.pending_captures.pop(0)
+            self.capture_misses.append({"tick": missed["tick"], "id": missed["id"]})
+            print("NATIVE capture missed id=%s tick=%d" % (missed["id"], missed["tick"]))
+        if not self.pending_captures:
+            return
+        entry = self.pending_captures[0]
+        if entry["tick"] > self.last_update_tick:
+            return
+        app.Screenshot(entry["name"])
+        self.captures += 1
+        rec = self.rec_by_tick.get(entry["tick"])
+        if rec is not None:
+            rec["captures"].append({"id": entry["id"], "name": entry["name"]})
+        self.capture_log.append({"tick": entry["tick"], "id": entry["id"],
+                                 "name": entry["name"]})
+        self.pending_captures = self.pending_captures[1:]
 
     # --- render phase: drawing and captures only ---------------------------
     def OnRender(self):
@@ -2445,7 +2504,10 @@ def native_finalize(window):
         "framebuffer": [int(window.framebuffer[0]), int(window.framebuffer[1])],
         "counts": {"ticks": len(ticks), "plan": len(window.plan),
                    "updates": window.updates, "renders": window.renders,
-                   "captures": window.captures},
+                   "captures": window.captures,
+                   "captures_requested": window.captures_requested,
+                   "captures_completed": window.captures,
+                   "captures_missed": len(window.capture_misses)},
         "checkpoints": checkpoints,
         "captures": window.capture_log,
         "ticks": ticks,
@@ -2831,7 +2893,10 @@ def native_map_finalize(window):
         "framebuffer": [int(window.framebuffer[0]), int(window.framebuffer[1])],
         "counts": {"ticks": len(ticks), "plan": len(window.plan),
                    "updates": window.updates, "renders": window.renders,
-                   "captures": window.captures},
+                   "captures": window.captures,
+                   "captures_requested": window.captures_requested,
+                   "captures_completed": window.captures,
+                   "captures_missed": len(window.capture_misses)},
         "checkpoints": checkpoints,
         "captures": window.capture_log,
         "ticks": ticks,
@@ -2935,32 +3000,41 @@ def native_run():
                                                                float(probe[1])))]
         print("NATIVE map name=%s probes=%s" % (map_cfg["name"], str(map_probe)))
     native_boot_actor(spawn)
-    cam_cfg = sequence.get("camera", {})
-    distance = float(cam_cfg.get("distance", 700.0))
-    pitch = float(cam_cfg.get("pitch", 24.0))
-    look_height = float(cam_cfg.get("height", 95.0))
-    app.SetCamera(distance, pitch, 0.0, look_height)
-    scene = NativeScene(sequence, meta, distance, pitch, look_height,
-                        spawn=spawn, map_cfg=map_cfg, map_probe=map_probe)
-    screen = (wndMgr.GetScreenWidth(), wndMgr.GetScreenHeight())
-    win = (wndMgr.GetWindowWidth(scene.hWnd), wndMgr.GetWindowHeight(scene.hWnd))
-    scene.framebuffer = (screen[0], screen[1])
-    print("NATIVE init actor=%d spawn=%s model=%s motions=%s screen=%s window=%s"
-          % (NATIVE_VID, str(spawn), NATIVE_MSM,
-             ",".join(NATIVE_ENV[i][1] for i in range(len(NATIVE_ENV))),
-             str(screen), str(win)))
-    if screen != (NATIVE_SCREEN_W, NATIVE_SCREEN_H):
-        raise RuntimeError("native: wndMgr screen size %s is not %dx%d"
-                           % (str(screen), NATIVE_SCREEN_W, NATIVE_SCREEN_H))
-    if win != (NATIVE_SCREEN_W, NATIVE_SCREEN_H):
-        raise RuntimeError("native: window size %s is not %dx%d"
-                           % (str(win), NATIVE_SCREEN_W, NATIVE_SCREEN_H))
+    scene = None
     try:
+        # B-02 cleanup ownership: everything after actor creation, including
+        # bootstrap exceptions before app.Loop, runs under this finally.
+        cam_cfg = sequence.get("camera", {})
+        distance = float(cam_cfg.get("distance", 700.0))
+        pitch = float(cam_cfg.get("pitch", 24.0))
+        look_height = float(cam_cfg.get("height", 95.0))
+        app.SetCamera(distance, pitch, 0.0, look_height)
+        scene = NativeScene(sequence, meta, distance, pitch, look_height,
+                            spawn=spawn, map_cfg=map_cfg, map_probe=map_probe)
+        screen = (wndMgr.GetScreenWidth(), wndMgr.GetScreenHeight())
+        win = (wndMgr.GetWindowWidth(scene.hWnd), wndMgr.GetWindowHeight(scene.hWnd))
+        scene.framebuffer = (screen[0], screen[1])
+        print("NATIVE init actor=%d spawn=%s model=%s motions=%s screen=%s window=%s"
+              % (NATIVE_VID, str(spawn), NATIVE_MSM,
+                 ",".join(NATIVE_ENV[i][1] for i in range(len(NATIVE_ENV))),
+                 str(screen), str(win)))
+        if screen != (NATIVE_SCREEN_W, NATIVE_SCREEN_H):
+            raise RuntimeError("native: wndMgr screen size %s is not %dx%d"
+                               % (str(screen), NATIVE_SCREEN_W, NATIVE_SCREEN_H))
+        if win != (NATIVE_SCREEN_W, NATIVE_SCREEN_H):
+            raise RuntimeError("native: window size %s is not %dx%d"
+                               % (str(win), NATIVE_SCREEN_W, NATIVE_SCREEN_H))
         app.Loop()
     finally:
-        native_release_input(scene)
-    print("NATIVE done ticks=%d renders=%d updates=%d captures=%d reason=%s"
+        if scene is not None:
+            native_release_input(scene)
+        else:
+            # actor exists but its scene (and input adapter) was never built
+            charmod.DeleteInstance(NATIVE_VID)
+    print("NATIVE done ticks=%d renders=%d updates=%d captures=%d requested=%d "
+          "completed=%d missed=%d reason=%s"
           % (scene.tick, scene.renders, scene.updates, scene.captures,
+             scene.captures_requested, scene.captures, len(scene.capture_misses),
              scene.exit_reason))
 
 
@@ -3003,16 +3077,18 @@ class NativeLiveScene(object):
         self.exit_reason = "window"
         self.shot_tick = E07_TICKS - 1 if (E07_SHOT and E07_TICKS > 0) else None
         self.shot_taken = False
+        self.captures_requested = 1 if self.shot_tick is not None else 0
         self.framebuffer = (NATIVE_SCREEN_W, NATIVE_SCREEN_H)
 
     def _edge(self, key, down):
-        name = self.input.logical_for_dik(key)
-        if name is None:
+        # physical DIK in, logical action derived by the adapter (an action
+        # stays held while ANY of its DIKs is down)
+        if self.input.logical_for_dik(key) is None:
             return False
         if down:
-            self.input.press(name)
+            self.input.press_dik(key)
         else:
-            self.input.release(name)
+            self.input.release_dik(key)
         self.key_events += 1
         return True
 
@@ -3095,8 +3171,8 @@ class NativeLiveScene(object):
 
 def native_interactive_run():
     """OPENMT2_E07_MODE=native-interactive: live native 3C scene on the
-    synthetic map with native movement/camera (WASD/arrows + shift, mouse
-    drag orbit, Esc quit)."""
+    synthetic map with native movement/camera (WASD/arrows, mouse drag orbit,
+    Esc quit; no run modifier: Shift is not on the native DIK route)."""
     map_name = os.environ.get("OPENMT2_E07_MAP", NATIVE_LIVE_MAP)
     spawn = NATIVE_LIVE_SPAWN
     app.Create("OpenMT2 Testroom Native 3C", NATIVE_SCREEN_W, NATIVE_SCREEN_H, 1)
@@ -3105,28 +3181,118 @@ def native_interactive_run():
     background.Initialize()
     background.LoadMap(str(map_name), spawn[0], spawn[1], 0.0)
     native_boot_actor(spawn)
-    app.SetCamera(NATIVE_LIVE_DISTANCE, NATIVE_LIVE_PITCH, 0.0,
-                  NATIVE_LIVE_HEIGHT)
-    scene = NativeLiveScene(NATIVE_LIVE_DISTANCE, NATIVE_LIVE_PITCH,
-                            NATIVE_LIVE_HEIGHT)
-    screen = (wndMgr.GetScreenWidth(), wndMgr.GetScreenHeight())
-    win = (wndMgr.GetWindowWidth(scene.hWnd), wndMgr.GetWindowHeight(scene.hWnd))
-    if screen != (NATIVE_SCREEN_W, NATIVE_SCREEN_H):
-        raise RuntimeError("native live: wndMgr screen size %s is not %dx%d"
-                           % (str(screen), NATIVE_SCREEN_W, NATIVE_SCREEN_H))
-    if win != (NATIVE_SCREEN_W, NATIVE_SCREEN_H):
-        raise RuntimeError("native live: window size %s is not %dx%d"
-                           % (str(win), NATIVE_SCREEN_W, NATIVE_SCREEN_H))
-    print("NATIVE live actor=%d map=%s spawn=%s ticks=%d shot=%s"
-          % (NATIVE_VID, map_name, str(spawn), E07_TICKS, E07_SHOT or "-"))
+    scene = None
     try:
+        app.SetCamera(NATIVE_LIVE_DISTANCE, NATIVE_LIVE_PITCH, 0.0,
+                      NATIVE_LIVE_HEIGHT)
+        scene = NativeLiveScene(NATIVE_LIVE_DISTANCE, NATIVE_LIVE_PITCH,
+                                NATIVE_LIVE_HEIGHT)
+        screen = (wndMgr.GetScreenWidth(), wndMgr.GetScreenHeight())
+        win = (wndMgr.GetWindowWidth(scene.hWnd), wndMgr.GetWindowHeight(scene.hWnd))
+        if screen != (NATIVE_SCREEN_W, NATIVE_SCREEN_H):
+            raise RuntimeError("native live: wndMgr screen size %s is not %dx%d"
+                               % (str(screen), NATIVE_SCREEN_W, NATIVE_SCREEN_H))
+        if win != (NATIVE_SCREEN_W, NATIVE_SCREEN_H):
+            raise RuntimeError("native live: window size %s is not %dx%d"
+                               % (str(win), NATIVE_SCREEN_W, NATIVE_SCREEN_H))
+        print("NATIVE live actor=%d map=%s spawn=%s ticks=%d shot=%s"
+              % (NATIVE_VID, map_name, str(spawn), E07_TICKS, E07_SHOT or "-"))
         app.Loop()
     finally:
-        native_release_input(scene)
+        if scene is not None:
+            native_release_input(scene)
+        else:
+            charmod.DeleteInstance(NATIVE_VID)
     print("NATIVE live done ticks=%d renders=%d updates=%d captures=%d "
-          "reason=%s key_events=%d focus_lost=%d"
+          "requested=%d completed=%d reason=%s key_events=%d focus_lost=%d"
           % (scene.tick, scene.renders, scene.updates, scene.captures,
+             scene.captures_requested, scene.captures,
              scene.exit_reason, scene.key_events, scene.focus_lost))
+
+
+
+def native_probe():
+    """P3-1/R10 S3c probe (N-06 getter bounds + B-02 adapter alias stub).
+
+    Boots the native actor without a sequence.  Before any UpdateGame/Deform
+    it asks chr.GetBonePosition for the not-yet-posed bone, a large model
+    index, a negative model index and an unknown bone name (all must return
+    None: never an assert, an out-of-bounds read or a crash); after one
+    UpdateGame + Deform the valid call returns a 3-float pose.  It then
+    drives NativeInputAdapter against a recording stub: W down, Up down, W up
+    must keep the logical "up" action held (no engine write) and only the Up
+    release stops it.  Prints "NATIVE probe ..." and exits nonzero (script
+    exception) on any mismatch.
+    """
+    spawn = NATIVE_SPAWN
+    app.Create("OpenMT2 Testroom Native Probe", NATIVE_SCREEN_W, NATIVE_SCREEN_H, 1)
+    wndMgr.SetScreenSize(NATIVE_SCREEN_W, NATIVE_SCREEN_H)
+    result = {}
+    created = False
+    try:
+        native_boot_actor(spawn)
+        created = True
+        result["before_deform"] = charmod.GetBonePosition(NATIVE_VID, 0, NATIVE_BONE)
+        result["large_model"] = charmod.GetBonePosition(NATIVE_VID, 99, NATIVE_BONE)
+        result["negative_model"] = charmod.GetBonePosition(NATIVE_VID, -1, NATIVE_BONE)
+        result["missing_bone"] = charmod.GetBonePosition(NATIVE_VID, 0, "NoSuchBone")
+        app.UpdateGame()
+        charmod.Deform()
+        posed = charmod.GetBonePosition(NATIVE_VID, 0, NATIVE_BONE)
+        result["posed"] = posed
+
+        class _Recorder(object):
+            def __init__(self):
+                self.log = []
+
+            def SetSingleDIKKeyState(self, dik, state):
+                self.log.append([int(dik), int(state)])
+
+        rec = _Recorder()
+        adapter = NativeInputAdapter(sink=rec)
+        edges = []
+        adapter.press_dik(app.DIK_W)
+        edges.append(adapter.sync())
+        adapter.press_dik(app.DIK_UP)
+        edges.append(adapter.sync())
+        adapter.release_dik(app.DIK_W)
+        edges.append(adapter.sync())
+        after_w_up = adapter.held_actions()
+        adapter.release_dik(app.DIK_UP)
+        edges.append(adapter.sync())
+        adapter.clear()
+        edges.append(adapter.sync())
+        result["edges"] = edges
+        result["held_after_w_up"] = after_w_up
+        result["stub_log"] = rec.log
+    finally:
+        if created:
+            charmod.DeleteInstance(NATIVE_VID)
+    posed_ok = (isinstance(posed, (list, tuple)) and len(posed) == 3
+                and all(isinstance(v, (int, float)) for v in posed))
+    alias_ok = (edges == [[["up", 1]], [], [], [["up", 0]], []]
+                and after_w_up == ["up"]
+                and rec.log == [[int(app.DIK_W), 1], [int(app.DIK_UP), 1],
+                                [int(app.DIK_W), 0], [int(app.DIK_UP), 0]])
+    # "no pose" before any UpdateGame/Deform: the engine world pose is
+    # zero-initialised at creation, so the defined result is either None (no
+    # matrix) or the zero triple; never an assert or an out-of-bounds read.
+    before = result["before_deform"]
+    before_ok = (before is None
+                 or (isinstance(before, (list, tuple)) and len(before) == 3
+                     and all(abs(float(v)) < 1e-6 for v in before)))
+    ok = (before_ok and result["large_model"] is None
+          and result["negative_model"] is None and result["missing_bone"] is None
+          and posed_ok and alias_ok)
+    print("NATIVE probe before_deform=%s large_model=%s negative_model=%s "
+          "missing_bone=%s posed=%s edges=%s held_after_w_up=%s alias_ok=%d ok=%d"
+          % (str(result["before_deform"]), str(result["large_model"]),
+             str(result["negative_model"]), str(result["missing_bone"]),
+             str(result["posed"]), str(result["edges"]),
+             str(result["held_after_w_up"]), 1 if alias_ok else 0, 1 if ok else 0))
+    if not ok:
+        raise RuntimeError("NATIVE probe failed")
+    app.Exit()
 
 
 E07_MODE = os.environ.get("OPENMT2_E07_MODE", "")
@@ -3137,6 +3303,8 @@ if E07_MODE:
             native_run()
         elif E07_MODE == "native-interactive":
             native_interactive_run()
+        elif E07_MODE == "native-probe":
+            native_probe()
         else:
             e07_run(E07_MODE)
     except Exception:

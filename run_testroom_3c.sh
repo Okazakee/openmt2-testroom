@@ -25,9 +25,10 @@
 #                          pack/testroom/sequences/<SEQUENCE> instead of the
 #                          manual scene (no HUD, fixed tick, exits by itself)
 #   --native               native 3C scene (native movement/camera on the
-#                          synthetic map, WASD/arrows + shift, mouse drag
-#                          orbit, Esc quit); the legacy interactive scene
-#                          stays the default when --native is not given
+#                          synthetic map, WASD/arrows, mouse drag orbit, Esc
+#                          quit; no run modifier on the native DIK route); the
+#                          legacy interactive scene stays the default when
+#                          --native is not given
 #   --ticks N              bounded interactive smoke: exit after N ticks
 #   --shot NAME.tga        with --ticks: capture on the last tick
 #   --print-env            print the staged paths/environment and exit
@@ -40,7 +41,9 @@
 #   + / -     zoom in / out                        Esc     quit
 #
 # Controls (--native mode): W A S D / arrows move relative to the camera yaw,
-#   Shift run, mouse drag orbit (pitch + yaw), Esc quit.
+#   mouse drag orbit (pitch + yaw), Esc quit.  No Shift run modifier: the
+#   engine DIK route consumes only the four arrows (deferred).  A held
+#   direction keeps its heading while dragging (release and re-press).
 #
 # Requirements: a display session (WAYLAND_DISPLAY or DISPLAY), the devkit
 # runtime libraries and the embedded CPython 2.7 stdlib next to the binary.
