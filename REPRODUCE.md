@@ -1,9 +1,12 @@
-# Reproducing the E06 testroom suite
+# Reproducing the offline testroom suite (E06 + E07 3C)
 
-This repository is the harness side of E06 ("serverless client testroom"):
-the synthetic scenario pack, the golden-image driver, the negative-control
-selftest, the headless CI scripts and the thirteen golden PNGs (nine E06 + four
-E07 3C). The
+This repository is the harness side of the permanent offline testroom: the
+synthetic scenario pack, the golden-image driver, the negative-control
+selftests (`selftest`, `selftest-c3`), the headless CI scripts, the interactive
+3C launcher (`run_testroom_3c.sh`, `--replay`, `--ticks`) and the thirteen
+golden PNGs (nine E06 + four E07 3C). The consolidated suite is 13 scenarios
+(9 E06 + 4 E07 3C) per backend = 39 runs across GL/VK/GLES, driven by the
+automated driver and the headless CI path. The
 client and engine changes it exercises are published as branches on the
 Okazakee forks of the OpenMT2 repositories (no pull requests opened, upstream
 untouched).
@@ -87,6 +90,13 @@ git clone https://github.com/Okazakee/openmt2-testroom.git "$ROOT/projects/e06-t
 cp "$ROOT"/projects/e06-testroom/goldens/*.png "$ROOT/test-results/e06-golden/"
 (cd "$ROOT/test-results/e06-golden" && sha256sum -c "$ROOT/projects/e06-testroom/goldens/SHA256SUMS")  # 13/13 OK
 ```
+
+The pack ships two byte-identical index files, `pack/Index` and
+`pack/Index.dev` (`testroom<TAB>FOLDER`). The client `Packs::Mount()` opens
+`pack/Index.dev` when present in non-`_DISTRIBUTE` builds (file-first) and
+`pack/Index` only in `_DISTRIBUTE` release/devkit builds, which otherwise fail
+with `SYSERR: Pack index not found: pack/Index`. `ci/pack.SHA256SUMS` covers
+both files and the wrapper and the 3C launcher verify it before launch.
 
 The driver's default run dir is a unique directory per invocation,
 `$ROOT/test-results/e06-run-<YYYYMMDDTHHMMSSZ>-<pid>/` (created on demand; the

@@ -1,21 +1,29 @@
-# E06 — serverless client testroom
+# OpenMT2 permanent offline testroom — E06 + E07 3C
 
 Synthetic scenario pack and driver for the OpenMT2 client. The real client
 boots into this pack with no server, database, auth or network and renders
 deliberate scenes; the driver runs one client process per scenario, compares
 the captured frame against a golden and checks scenario-specific assertions.
 
+The consolidated testroom is one harness for 13 scenarios: the 9 E06 scenarios
+plus the 4 E07 3C scenarios (`c3_move`, `c3_camera`, `c3_anim`,
+`c3_interactive`), 13 per backend = 39 runs across GL/VK/GLES. The same
+repository carries the automated driver (`e06_testroom.py`
+`run`/`accept`/`selftest`/`selftest-c3`), the headless CI path
+(`ci/e06_ci_headless.sh` -> `ci/e06_ci.sh`) and the interactive 3C launcher
+(`run_testroom_3c.sh`, `--replay`, `--ticks`).
+
 Repository: `Okazakee/openmt2-testroom` — harness, synthetic fixtures, goldens,
-CI scripts and reproduction instructions for the E06 review. The client and
-engine changes are on the `feat/*` / `fix/*` branches of the Okazakee forks;
-tested revisions, base commits and the reproduction procedure are in
-`REPRODUCE.md`.
+CI scripts and reproduction instructions. The client and engine changes are on
+the `feat/*` / `fix/*` branches of the Okazakee forks; tested revisions, base
+commits and the reproduction procedure are in `REPRODUCE.md`.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `pack/Index.dev`, `pack/testroom/manifest`, `pack/testroom/testroom.py` | the testroom pack: entry script with the scenarios (`OPENMT2_TESTROOM_SCENARIO`) |
+| `pack/Index`, `pack/Index.dev` | pack index, two byte-identical copies of `testroom<TAB>FOLDER` (see "Pack index files") |
+| `pack/testroom/manifest`, `pack/testroom/testroom.py` | the testroom pack: entry script with the scenarios (`OPENMT2_TESTROOM_SCENARIO`) |
 | `pack/testroom/tile.tga` | synthetic 64x64 checker texture |
 | `pack/testroom/model.gr2`, `pack/testroom/anim_quad.gr2` | synthetic GR2 assets: static quad, animated quad (2-bone skeleton, position track) |
 | `pack/testroom/e07_actor.gr2`, `e07_actor_idle.gr2`, `e07_actor_move.gr2` | E07 3C actor: base model + two single-clip animations (keys 0 idle, 1 move), 2-bone skeleton, upright quad |
@@ -25,15 +33,27 @@ tested revisions, base commits and the reproduction procedure are in
 | `e06_testroom.py` | the driver: `run` / `accept` / `selftest`, plus the four `c3_*` scenarios and `selftest-c3`; since Stage B2 the default `run` list is the 9 E06 + 4 c3 scenarios |
 | `run_testroom.sh` | thin wrapper: `run_testroom.sh run [scenario…]` |
 | `run_testroom_3c.sh` | E07 3C scene launcher: interactive mode on the desktop, or `--replay <sequence>` |
-| `goldens/<scenario>.png`, `goldens/SHA256SUMS` | the nine original E06 accepted golden frames plus the four E07 3C goldens (`c3_move`, `c3_camera`, `c3_anim`, `c3_interactive`; 1024x768 RGB), captured from the synthetic scenes |
+| `goldens/<scenario>.png`, `goldens/SHA256SUMS` | the 13 accepted golden frames: the 9 E06 frames plus the 4 E07 3C goldens (`c3_move`, `c3_camera`, `c3_anim`, `c3_interactive`; 1024x768 RGB), captured from the synthetic scenes |
 | `ci/` | session and headless CI scripts plus the derived devkit Dockerfile |
 | `REPRODUCE.md` | tested revisions, build and run procedure on a fresh machine |
+
+## Pack index files
+
+The pack ships two index files, `pack/Index` and `pack/Index.dev`, both
+byte-identical (`testroom<TAB>FOLDER`). The client `Packs::Mount()` selects the
+index by build flavour: a non-`_DISTRIBUTE` build opens `pack/Index.dev` when
+present (file-first), while a `_DISTRIBUTE` build (the released client and the
+devkit client) opens `pack/Index` only and fails with
+`SYSERR: Pack index not found: pack/Index` when it is missing. Shipping both
+names lets either flavour mount the same pack; `ci/pack.SHA256SUMS` covers both
+and the CI and launcher preflight verify every entry.
 
 ## Requirements
 
 - Client built from the worktrees (`builds/client-dotnet-scripting/openmt2`) with
   `OPENMT2_TESTROOM` support (client branch `feat/e06-testroom`, E07 gating
-  tuple `feat/e07-gating`).
+  tuple `feat/e07-gating`). Both build flavours mount the pack: non-`_DISTRIBUTE`
+  builds use `Index.dev`, `_DISTRIBUTE` release/devkit builds use `Index`.
 - Run dir: by default a unique per-invocation directory
   `~/openmt2/test-results/e06-run-<YYYYMMDDTHHMMSSZ>-<pid>/` (created on
   demand) with `lib` (full CPython 2.7 stdlib, default
@@ -94,6 +114,10 @@ capture hook, not all script I/O. Testroom mode is not an authentication
 boundary: never launch untrusted packs with it.
 
 ## Scenarios
+
+The 9 E06 scenarios below; the 4 E07 3C scenarios (`c3_move`, `c3_camera`,
+`c3_anim`, `c3_interactive`) are documented under "E07 3C scene (interactive /
+replay)". The driver default run list is all 13.
 
 `clear` (background only) · `ui_2d` (wndMgr panel + bars) · `ui_3d` (3D quad +
 wireframe box in the UI pass) · `camera` (same scene through `SetEyeCamera`) ·
@@ -368,7 +392,7 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   `Okazakee <17621558+Okazakee@users.noreply.github.com>` (local config).
 - The harness is published in this repository; client and engine changes stay on the Okazakee fork branches, and nothing is pushed to the OpenMT2 repositories.
 
-## Headless CI (E06 M4, owner option B)
+## Headless CI (owner option B)
 
 No display session is needed: the client runs under Xvfb inside a locally built
 derived devkit image (`ci/devkit-headless.Dockerfile` + `ci/devkit-headless.lock`,
@@ -528,7 +552,7 @@ ctest --test-dir <build> -R '^e06_testroom' --output-on-failure
 
 ## Provenance and licensing
 
-- All files in this repository are original work produced for the E06 testroom.
+- All files in this repository are original work produced for the E06 testroom and the E07 3C scene.
 - `pack/testroom/tile.tga`, `pack/testroom/model.gr2` and `pack/testroom/anim_quad.gr2` are synthetic assets generated by `tools/make_synthetic_gr2.py` and `tools/make_animated_gr2.py` (`--check` verifies the committed bytes). No proprietary game assets, game data, client packs or third-party content are included.
-- `goldens/*.png` are the accepted frames rendered by the OpenMT2 client from those synthetic scenes (1024x768 RGB) by `e06_testroom.py accept` (nine E06 frames plus the four E07 3C goldens `c3_move`, `c3_camera`, `c3_anim`, `c3_interactive` promoted in Stage B2 after cross-backend verification); `goldens/SHA256SUMS` lists them.
+- `goldens/*.png` are the accepted frames rendered by the OpenMT2 client from those synthetic scenes (1024x768 RGB) by `e06_testroom.py accept` (the 9 E06 frames plus the 4 E07 3C goldens `c3_move`, `c3_camera`, `c3_anim`, `c3_interactive` promoted in Stage B2 after cross-backend verification; 13 goldens total); `goldens/SHA256SUMS` lists them.
 - The upstream OpenMT2 repositories (and the fork branches) declare no license file; this repository carries no separate license file either.
