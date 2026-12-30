@@ -447,8 +447,12 @@ replay sequences (no `sequences` line, or a subset) are refused by the replay
 driver; add the sequence name to the manifest and the checksum entry in the
 same commit as the JSON. The single-scenario E06 mode (`OPENMT2_E07_MODE`
 unset) does not read the sequences line. Native trace schema is
-`e07-native-trace-2` (one row per update, `key_edges`, `goto_dispatch`);
-schema-1 traces from the archived spike still validate.
+`e07-native-trace-3` (one row per update, `key_edges`, `goto_dispatch`, plus
+`motion`/`clip_time`/`pose` from the testroom-gated `chr` readback); schema-1
+and schema-2 traces from the archived evidence still validate. Native runs
+set `OPENMT2_TESTROOM_FIXED_STEP=1` (one clock step per update, render every
+tick); set `OPENMT2_TESTROOM_MUTATE=1` as well for the clip-freeze negative
+control.
 
 ```bash
 # all 13 scenarios (9 E06 + 4 c3) on each backend: 39/39.

@@ -1820,12 +1820,20 @@ def run_c3(name, accept=False, candidate=False):
 # ===========================================================================
 NATIVE_SCENARIOS = ["c3_native_move", "c3_native_map", "c3_native_map_open"]
 NATIVE_SEQUENCE_SCHEMA = "e07-native-replay-1"
-# trace schema 2 = the update/render split (one trace row per OnUpdate, key
-# edges and goto dispatches logged and bound to the plan).  Schema 1 traces
-# (the archived spike evidence) stay valid read-only: the legacy fields are
-# still bound, the schema-2-only fields are optional there.
-NATIVE_TRACE_SCHEMA = "e07-native-trace-2"
-NATIVE_TRACE_SCHEMAS = ("e07-native-trace-1", "e07-native-trace-2")
+# trace schema 3 = schema 2 (one trace row per OnUpdate, key edges and goto
+# dispatches logged and bound to the plan) plus the B-01 animation readback
+# per tick (motion index/key/type, clip_time, bone pose).  Schema 1/2 traces
+# stay valid read-only: the later fields are optional there.
+NATIVE_TRACE_SCHEMA = "e07-native-trace-3"
+NATIVE_TRACE_SCHEMAS = ("e07-native-trace-1", "e07-native-trace-2",
+                        "e07-native-trace-3")
+NATIVE_ANIM_SCENE_ASSERTIONS = [
+    "motion_identity", "clip_time_advances", "pose_advances",
+    "locomotion_with_clip",
+]
+NATIVE_WAIT_INDEX = 1
+NATIVE_RUN_INDEX = 3
+NATIVE_CLIP_STEP = (0.010, 0.020)
 NATIVE_FRAME_SIZE = [1024, 768]
 NATIVE_SCENE_ASSERTIONS = [
     "framebuffer_dims", "actor_vid_present", "spawn_position",
@@ -1999,7 +2007,8 @@ def validate_native_trace(doc, name, sequence, seq_sha):
     if schema not in NATIVE_TRACE_SCHEMAS:
         problems.append("trace schema %r is not one of %r"
                         % (schema, list(NATIVE_TRACE_SCHEMAS)))
-    strict = (schema == "e07-native-trace-2")
+    strict = schema in ("e07-native-trace-2", "e07-native-trace-3")
+    schema3 = (schema == "e07-native-trace-3")
     if doc.get("scenario") != name:
         problems.append("trace scenario %r is not %r" % (doc.get("scenario"), name))
     meta = doc.get("sequence") or {}
@@ -2071,6 +2080,22 @@ def validate_native_trace(doc, name, sequence, seq_sha):
                         or not all(native_is_number(v) for v in value)):
                     problems.append("tick %d camera.%s is not a finite %d-list"
                                     % (index, key, size))
+        if schema3:
+            motion = rec.get("motion")
+            if (not isinstance(motion, dict)
+                    or not native_is_int(motion.get("index"))
+                    or not native_is_int(motion.get("key"))
+                    or not native_is_int(motion.get("type"))):
+                problems.append("tick %d motion %r is not {index,key,type} ints"
+                                % (index, motion))
+            if not native_is_number(rec.get("clip_time")):
+                problems.append("tick %d clip_time is not a finite number (%r)"
+                                % (index, rec.get("clip_time")))
+            pose = rec.get("pose")
+            if (not isinstance(pose, list) or len(pose) != 3
+                    or not all(native_is_number(v) for v in pose)):
+                problems.append("tick %d pose %r is not a finite 3-list"
+                                % (index, pose))
         etime = rec.get("engine_time")
         if not native_is_number(etime):
             problems.append("tick %d engine_time is not a finite number (%r)"
@@ -2154,6 +2179,135 @@ def validate_native_trace(doc, name, sequence, seq_sha):
             or not all(native_is_int(v) for v in fb)):
         problems.append("trace framebuffer %r is not [w, h]" % (fb,))
     return problems
+
+
+def native_expected_motion_rows(ticks, sequence):
+    """Plan-derived expected loop motion index: WAIT idle, RUN hold, and in a
+    goto phase RUN while the actor still moves (WAIT once arrived)."""
+    rows = []
+    index = 0
+    for phase in sequence["phases"]:
+        keys = [str(k) for k in phase.get("keys", [])]
+        goto = phase.get("goto")
+        for offset in range(phase["ticks"]):
+            tick = index + offset
+            if goto is not None:
+                moved = True
+                if tick > 0 and tick < len(ticks):
+                    a = ticks[tick - 1]["actor"]
+                    b = ticks[tick]["actor"]
+                    moved = math.hypot(b["x"] - a["x"],
+                                       b["y"] - a["y"]) > 0.5
+                rows.append(NATIVE_RUN_INDEX if moved else NATIVE_WAIT_INDEX)
+            else:
+                rows.append(NATIVE_RUN_INDEX if keys else NATIVE_WAIT_INDEX)
+        index += phase["ticks"]
+    return rows
+
+
+def native_anim_trace_checks(doc, ticks, sequence, add):
+    """B-01: re-evaluate the native animation witness from the trace alone."""
+    expected = native_expected_motion_rows(ticks, sequence)
+    bad_motion = []
+    keys_by_index = {}
+    types_by_index = {}
+    for i, rec in enumerate(ticks):
+        motion = rec.get("motion")
+        if not isinstance(motion, dict):
+            bad_motion.append({"tick": i, "motion": motion})
+            continue
+        idx = motion.get("index")
+        if idx != (expected[i] if i < len(expected) else None):
+            bad_motion.append({"tick": i, "index": idx,
+                               "expected": expected[i] if i < len(expected) else None})
+        keys_by_index.setdefault(idx, set()).add(motion.get("key"))
+        types_by_index.setdefault(idx, set()).add(motion.get("type"))
+    wait_keys = keys_by_index.get(NATIVE_WAIT_INDEX, set())
+    run_keys = keys_by_index.get(NATIVE_RUN_INDEX, set())
+    wait_types = types_by_index.get(NATIVE_WAIT_INDEX, set())
+    run_types = types_by_index.get(NATIVE_RUN_INDEX, set())
+    stable = (len(wait_keys) == 1 and len(run_keys) == 1
+              and len(wait_types) == 1 and len(run_types) == 1
+              and wait_keys != run_keys
+              and set(keys_by_index) <= {NATIVE_WAIT_INDEX, NATIVE_RUN_INDEX})
+    add("motion_identity",
+        {"order": "WAIT idle, RUN hold, WAIT release",
+         "wait_index": NATIVE_WAIT_INDEX, "run_index": NATIVE_RUN_INDEX},
+        {"bad": bad_motion[:4],
+         "keys": {str(k): sorted(v) for k, v in keys_by_index.items()},
+         "types": {str(k): sorted(v) for k, v in types_by_index.items()}},
+        not bad_motion and stable)
+
+    clip = [rec.get("clip_time") for rec in ticks]
+    clip_numeric = bool(clip) and all(native_is_number(v) for v in clip)
+    monotonic = clip_numeric and all(
+        clip[i] > clip[i - 1] for i in range(1, len(clip)))
+    phases = []
+    pos = 0
+    for phase in sequence["phases"]:
+        rows = ticks[pos:pos + phase["ticks"]]
+        pos += phase["ticks"]
+        if not rows:
+            continue
+        vals = [r.get("clip_time") for r in rows]
+        numeric = all(native_is_number(v) for v in vals)
+        steps_ok = numeric and all(
+            NATIVE_CLIP_STEP[0] <= (vals[i] - vals[i - 1]) <= NATIVE_CLIP_STEP[1]
+            for i in range(1, len(vals)))
+        advance = (vals[-1] - vals[0]) if numeric else None
+        ranges = [0.0, 0.0, 0.0]
+        poses = [r.get("pose") for r in rows]
+        if all(isinstance(q, list) and len(q) == 3
+               and all(native_is_number(v) for v in q) for q in poses):
+            for axis in range(3):
+                col = [q[axis] for q in poses]
+                ranges[axis] = max(col) - min(col)
+        phases.append({"phase": str(phase["id"]), "ticks": len(rows),
+                       "keys": [str(k) for k in phase.get("keys", [])],
+                       "goto": phase.get("goto") is not None,
+                       "clip_advance": round(advance, 6) if advance is not None else None,
+                       "steps_ok": steps_ok,
+                       "pose_range": round(max(ranges), 6)})
+    moving = [q for q in phases if q["keys"] or q["goto"]]
+    moving_ok = bool(moving) and all(
+        q["steps_ok"] and q["clip_advance"] is not None
+        and q["clip_advance"] >= 0.15 for q in moving)
+    add("clip_time_advances",
+        {"monotonic": True, "step_seconds": list(NATIVE_CLIP_STEP),
+         "min_hold_advance": 0.15},
+        {"monotonic": monotonic, "phases": phases},
+        monotonic and all(q["steps_ok"] for q in phases) and moving_ok)
+
+    pose_ok = bool(phases) and all(
+        q["pose_range"] >= 0.5 for q in phases if q["ticks"] >= 4)
+    add("pose_advances", {"min_range_units": 0.5},
+        {"phases": [{"phase": q["phase"], "pose_range": q["pose_range"]}
+                    for q in phases]}, pose_ok)
+
+    def disp(rows):
+        if len(rows) < 2:
+            return 0.0
+        a = rows[0]["actor"]
+        b = rows[-1]["actor"]
+        return math.hypot(b["x"] - a["x"], b["y"] - a["y"])
+    pos = 0
+    together = []
+    for phase in sequence["phases"]:
+        rows = ticks[pos:pos + phase["ticks"]]
+        pos += phase["ticks"]
+        if not rows:
+            continue
+        vals = [r.get("clip_time") for r in rows]
+        adv = 0.0
+        if all(native_is_number(v) for v in vals):
+            adv = vals[-1] - vals[0]
+        d = disp(rows)
+        together.append({"phase": str(phase["id"]), "distance": round(d, 4),
+                         "clip_advance": round(adv, 6),
+                         "advances": bool(d >= 5.0 and adv >= 0.15)})
+    add("locomotion_with_clip",
+        {"min_distance": 5.0, "min_clip_advance": 0.15},
+        {"phases": together}, any(q["advances"] for q in together))
 
 
 def native_trace_checks(doc, name, sequence):
@@ -2279,10 +2433,15 @@ def native_trace_checks(doc, name, sequence):
     add("engine_time_monotonic", {"seconds": ">= 0.5"}, {"elapsed": round(times[-1] - times[0], 4)},
         monotonic and (times[-1] - times[0]) >= 0.5)
 
+    if doc.get("schema") == "e07-native-trace-3":
+        native_anim_trace_checks(doc, ticks, sequence, add)
+    required = list(NATIVE_SCENE_ASSERTIONS)
+    if doc.get("schema") == "e07-native-trace-3":
+        required += NATIVE_ANIM_SCENE_ASSERTIONS
     scene_failed = [a["name"] for a in doc.get("assertions", []) if not a.get("pass")]
     present = {a.get("name") for a in doc.get("assertions", [])}
-    missing = [n for n in NATIVE_SCENE_ASSERTIONS if n not in present]
-    add("scene_assertions", {"required": len(NATIVE_SCENE_ASSERTIONS)},
+    missing = [n for n in required if n not in present]
+    add("scene_assertions", {"required": len(required)},
         {"failed": scene_failed, "missing": missing},
         not scene_failed and not missing)
     return checks
@@ -2590,9 +2749,13 @@ def native_map_trace_checks(doc, name, sequence):
         {"elapsed": round(times[-1] - times[0], 4)},
         monotonic and (times[-1] - times[0]) >= 2.0)
 
+    if doc.get("schema") == "e07-native-trace-3":
+        native_anim_trace_checks(doc, ticks, sequence, add)
     required = [n for n in NATIVE_MAP_SCENE_ASSERTIONS
                 if n not in ("wall_blocks_advance", "wall_open_crosses")]
     required.append("wall_blocks_advance" if block else "wall_open_crosses")
+    if doc.get("schema") == "e07-native-trace-3":
+        required += NATIVE_ANIM_SCENE_ASSERTIONS
     scene_failed = [a["name"] for a in doc.get("assertions", []) if not a.get("pass")]
     present = {a.get("name") for a in doc.get("assertions", [])}
     missing = [n for n in required if n not in present]
@@ -2648,6 +2811,7 @@ def run_native(name, accept=False, candidate=False):
         "OPENMT2_TESTROOM_RUN_DIR": str(RUN_DIR),
         "OPENMT2_E07_MODE": "native",
         "OPENMT2_E07_SEQUENCE": seq_file.name,
+        "OPENMT2_TESTROOM_FIXED_STEP": "1",
     })
     started = time.time()
     timed_out = False
@@ -3235,7 +3399,7 @@ def promote_native_goldens(results, golden_dir):
 
 
 def native_synthetic_trace(name, sequence, seq_sha):
-    """Plan-derived synthetic schema-2 trace used only by the selftest."""
+    """Plan-derived synthetic schema-3 trace used only by the selftest."""
     rows = native_plan_rows(sequence)
     caps_by_tick = {}
     for cap in native_expected_captures(sequence):
@@ -3258,6 +3422,11 @@ def native_synthetic_trace(name, sequence, seq_sha):
                        "eye": [0.0, 0.0, 400.0],
                        "target": [100.0, -200.0, 95.0]},
             "offline": {"connected": 0},
+            "motion": ({"index": 3 if plan["keys"] else 1,
+                        "key": 16777984 if plan["keys"] else 16777472,
+                        "type": 2 if plan["keys"] else 1}),
+            "clip_time": round(0.017 + index * 0.0165, 6),
+            "pose": [0.0, 0.0, round(0.25 * index, 6)],
             "captures": list(caps_by_tick.get(index, [])),
         })
         prev_keys = plan["keys"]
@@ -3360,12 +3529,28 @@ def selftest_native_trace_contract():
         doc["ticks"][0]["camera"]["target"] = [1.0, 2.0, "3.0"]
         checks.append(("native trace contract %s: bad camera type fails" % name,
                        bad(doc)))
-        # archived schema-1 traces keep validating without the schema-2 fields
+        # schema-3 animation readback fields: type tampering fails
+        doc = clone()
+        doc["ticks"][0]["motion"]["index"] = "wait"
+        checks.append(("native trace contract %s: motion type tamper fails" % name,
+                       bad(doc)))
+        doc = clone()
+        doc["ticks"][0]["clip_time"] = float("nan")
+        checks.append(("native trace contract %s: clip_time NaN fails" % name,
+                       bad(doc)))
+        doc = clone()
+        doc["ticks"][0]["pose"] = [0.0, 0.0]
+        checks.append(("native trace contract %s: pose shape tamper fails" % name,
+                       bad(doc)))
+        # archived schema-1 traces keep validating without the later fields
         doc = clone()
         doc["schema"] = "e07-native-trace-1"
         for rec in doc["ticks"]:
             rec.pop("key_edges", None)
             rec.pop("goto_dispatch", None)
+            rec.pop("motion", None)
+            rec.pop("clip_time", None)
+            rec.pop("pose", None)
         checks.append(("native trace contract %s: schema-1 trace validates" % name,
                        not bad(doc)))
     # N-04: staged native candidates are promoted only when every gate passed

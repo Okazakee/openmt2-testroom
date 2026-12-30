@@ -401,6 +401,21 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   `OnRender`). They are not in the default 13-scenario list; run them
   explicitly, e.g.
   `bash ci/e06_ci_headless.sh gl --run-only --scenarios "c3_native_map c3_native_map_open"`.
+- Native animation witness (B-01) and deterministic native time contract
+  (S3b): `chr.GetMotionState(vid)`, `chr.GetMotionTime(vid)` and
+  `chr.GetBonePosition(vid, model, bone)` exist only in testroom mode and
+  read the engine loop motion (index/key/type), clip local time and last
+  deformed bone pose. The native driver runs with
+  `OPENMT2_TESTROOM_FIXED_STEP=1`: the client clock advances exactly once per
+  `app.UpdateGame` tick (16/17 ms), frame-skip clock calibration is off and
+  every update renders, so animation phase and captures are a function of
+  the update tick on GL, VK and GLES. Trace schema `e07-native-trace-3` adds
+  `motion`, `clip_time`, `pose` per tick and the driver checks WAIT(1) ->
+  RUN(3) -> WAIT(1) identity, strictly advancing clip time, advancing bone
+  pose and locomotion with the clip. Negative control:
+  `OPENMT2_TESTROOM_MUTATE=1` (with fixed-step) freezes the clip while
+  locomotion keeps advancing and fails `clip_time_advances`,
+  `pose_advances` and `locomotion_with_clip`.
 - Native update/render split (trace schema `e07-native-trace-2`): one trace
   row per update (`index`, `phase`, `key_state`, `key_edges`,
   `goto_dispatch`, `engine_time`, `actor`, `camera`, `offline`), captured

@@ -1687,12 +1687,14 @@ charmod = __import__("chr")
 NATIVE_SCREEN_W = 1024
 NATIVE_SCREEN_H = 768
 NATIVE_SEQUENCE_SCHEMA = "e07-native-replay-1"
-# trace schema 2: one row per UPDATE (OnUpdate), the logged key edges and the
-# goto dispatch bound to the plan, and the render phase separated (OnRender
-# only draws and captures the update rows).  Schema 1 traces stay valid
-# read-only input for the archived spike evidence.
-NATIVE_TRACE_SCHEMA = "e07-native-trace-2"
+# trace schema 3: schema 2 (one row per UPDATE, logged key edges and goto
+# dispatch bound to the plan, render phase separated) plus the B-01 native
+# animation readback per tick: motion index/key/type, clip_time (engine
+# GetLocalTime) and the Bip01_body bone pose.  Schema 1/2 traces stay valid
+# read-only input for the archived evidence.
+NATIVE_TRACE_SCHEMA = "e07-native-trace-3"
 NATIVE_VID = 1
+NATIVE_BONE = "Bip01_body"
 NATIVE_SPAWN = (20000, 20000, 0)
 NATIVE_MSM = "pack/testroom/actor.msm"
 NATIVE_ENV = (("wait", "pack/testroom/actor_wait.msa"),
@@ -2013,6 +2015,16 @@ class NativeScene(object):
         pos = charmod.GetPixelPosition(self.vid)
         yaw = charmod.GetRotation()
         has = int(charmod.HasInstance(self.vid))
+        motion = charmod.GetMotionState(self.vid)
+        clip_time = charmod.GetMotionTime(self.vid)
+        pose = charmod.GetBonePosition(self.vid, 0, NATIVE_BONE)
+        if motion is not None:
+            motion = {"index": int(motion[0]), "key": int(motion[1]),
+                      "type": int(motion[2])}
+        if clip_time is not None:
+            clip_time = native_r6(clip_time)
+        if pose is not None:
+            pose = [native_r6(pose[0]), native_r6(pose[1]), native_r6(pose[2])]
         cam = app.GetCamera()
         eye = grp.GetCameraPosition()
         target = grp.GetTargetPosition()
@@ -2031,6 +2043,9 @@ class NativeScene(object):
             "actor": {"vid": self.vid, "has": has,
                       "x": native_r6(pos[0]), "y": native_r6(pos[1]),
                       "z": native_r6(pos[2]), "yaw": native_r6(yaw)},
+            "motion": motion,
+            "clip_time": clip_time,
+            "pose": pose,
             "camera": {"params": [native_r6(cam[0]), native_r6(cam[1]),
                                   native_r6(cam[2]), native_r6(cam[3])],
                        "eye": [native_r6(eye[0]), native_r6(eye[1]),
@@ -2083,6 +2098,153 @@ class NativeScene(object):
         failed = native_finalize(self)
         if failed:
             raise RuntimeError("NATIVE: scenario assertions failed: %s" % ", ".join(failed))
+
+
+NATIVE_WAIT_INDEX = 1   # CRaceMotionData::NAME_WAIT
+NATIVE_RUN_INDEX = 3    # CRaceMotionData::NAME_RUN
+NATIVE_CLIP_STEP = (0.010, 0.020)
+
+
+def native_motion_expected(ticks, sequence):
+    """Expected loop motion index per tick: WAIT on idle, RUN while a move
+    key is held, and in a goto phase RUN while the actor still moves (WAIT
+    once arrived).  Derived from the plan and the trace positions."""
+    expected = []
+    index = 0
+    for phase in sequence["phases"]:
+        keys = [str(k) for k in phase.get("keys", [])]
+        goto = phase.get("goto")
+        for offset in range(phase["ticks"]):
+            tick = index + offset
+            if goto is not None:
+                moved = True
+                if tick > 0 and tick < len(ticks):
+                    a = ticks[tick - 1]["actor"]
+                    b = ticks[tick]["actor"]
+                    moved = math.hypot(b["x"] - a["x"], b["y"] - a["y"]) > 0.5
+                expected.append(NATIVE_RUN_INDEX if moved else NATIVE_WAIT_INDEX)
+            else:
+                expected.append(NATIVE_RUN_INDEX if keys else NATIVE_WAIT_INDEX)
+        index += phase["ticks"]
+    return expected
+
+
+def native_anim_assertions(ticks, sequence, add):
+    """B-01 native animation witness from the engine readback: WAIT/RUN
+    motion identity, advancing clip local time, advancing bone pose, and
+    locomotion advancing together with the clip."""
+    expected = native_motion_expected(ticks, sequence)
+    bad_motion = []
+    keys_by_index = {}
+    types_by_index = {}
+    for i, rec in enumerate(ticks):
+        motion = rec.get("motion")
+        if not isinstance(motion, dict):
+            bad_motion.append({"tick": i, "motion": motion})
+            continue
+        idx = motion.get("index")
+        if idx != expected[i]:
+            bad_motion.append({"tick": i, "index": idx, "expected": expected[i]})
+        keys_by_index.setdefault(idx, set()).add(motion.get("key"))
+        types_by_index.setdefault(idx, set()).add(motion.get("type"))
+    wait_keys = keys_by_index.get(NATIVE_WAIT_INDEX, set())
+    run_keys = keys_by_index.get(NATIVE_RUN_INDEX, set())
+    wait_types = types_by_index.get(NATIVE_WAIT_INDEX, set())
+    run_types = types_by_index.get(NATIVE_RUN_INDEX, set())
+    stable = (len(wait_keys) == 1 and len(run_keys) == 1
+              and len(wait_types) == 1 and len(run_types) == 1
+              and wait_keys != run_keys
+              and set(keys_by_index) <= {NATIVE_WAIT_INDEX, NATIVE_RUN_INDEX})
+    add("motion_identity",
+        {"order": "WAIT idle, RUN hold, WAIT release",
+         "wait_index": NATIVE_WAIT_INDEX, "run_index": NATIVE_RUN_INDEX},
+        {"bad_ticks": bad_motion[:4],
+         "keys": {str(k): sorted(v) for k, v in keys_by_index.items()},
+         "types": {str(k): sorted(v) for k, v in types_by_index.items()}},
+        0, not bad_motion and stable)
+
+    phases = []
+    pos = 0
+    for phase in sequence["phases"]:
+        rows = ticks[pos:pos + phase["ticks"]]
+        pos += phase["ticks"]
+        if not rows:
+            continue
+        c0 = rows[0].get("clip_time")
+        c1 = rows[-1].get("clip_time")
+        advance = None
+        if c0 is not None and c1 is not None:
+            advance = c1 - c0
+        steps_ok = True
+        prev = None
+        for row in rows:
+            v = row.get("clip_time")
+            if not isinstance(v, (int, float)) or isinstance(v, bool):
+                steps_ok = False
+                break
+            if prev is not None and not (NATIVE_CLIP_STEP[0] <= (v - prev)
+                                         <= NATIVE_CLIP_STEP[1]):
+                steps_ok = False
+            prev = v
+        ranges = [0.0, 0.0, 0.0]
+        if all(isinstance(r.get("pose"), list) and len(r["pose"]) == 3 for r in rows):
+            for axis in range(3):
+                vals = [r["pose"][axis] for r in rows]
+                ranges[axis] = max(vals) - min(vals)
+        phases.append({"phase": str(phase["id"]), "ticks": len(rows),
+                       "keys": [str(k) for k in phase.get("keys", [])],
+                       "goto": phase.get("goto") is not None,
+                       "clip_advance": native_r6(advance) if advance is not None else None,
+                       "steps_ok": steps_ok,
+                       "pose_range": native_r6(max(ranges))})
+    clip = [rec.get("clip_time") for rec in ticks]
+    monotonic = (len(clip) > 1 and all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) for v in clip)
+        and all(clip[i] > clip[i - 1] for i in range(1, len(clip))))
+    moving = [p for p in phases if p["keys"] or p["goto"]]
+    moving_ok = bool(moving) and all(
+        p["steps_ok"] and p["clip_advance"] is not None
+        and p["clip_advance"] >= 0.15 for p in moving)
+    add("clip_time_advances",
+        {"monotonic": True, "step_seconds": list(NATIVE_CLIP_STEP),
+         "min_hold_advance": 0.15},
+        {"monotonic": monotonic, "clip_first": clip[0] if clip else None,
+         "clip_last": clip[-1] if clip else None, "phases": phases},
+        0.0,
+        monotonic and all(p["steps_ok"] for p in phases) and moving_ok)
+
+    pose_ok = bool(phases) and all(
+        p["pose_range"] >= 0.5 for p in phases if p["ticks"] >= 4)
+    add("pose_advances",
+        {"bone": NATIVE_BONE, "min_range_units": 0.5},
+        {"phases": [{"phase": p["phase"], "pose_range": p["pose_range"]}
+                    for p in phases]},
+        0.5, pose_ok)
+
+    def phase_disp(rows):
+        if len(rows) < 2:
+            return 0.0
+        a = rows[0]["actor"]
+        b = rows[-1]["actor"]
+        return math.hypot(b["x"] - a["x"], b["y"] - a["y"])
+    pos = 0
+    together = []
+    for phase in sequence["phases"]:
+        rows = ticks[pos:pos + phase["ticks"]]
+        pos += phase["ticks"]
+        if not rows:
+            continue
+        c0 = rows[0].get("clip_time")
+        c1 = rows[-1].get("clip_time")
+        adv = (c1 - c0) if (c0 is not None and c1 is not None) else 0.0
+        d = phase_disp(rows)
+        together.append({"phase": str(phase["id"]), "distance": native_r6(d),
+                         "clip_advance": native_r6(adv),
+                         "advances": bool(d >= 5.0 and adv >= 0.15)})
+    add("locomotion_with_clip",
+        {"min_distance": 5.0, "min_clip_advance": 0.15},
+        {"phases": together}, 0.0,
+        any(p["advances"] for p in together))
 
 
 def native_finalize(window):
@@ -2264,6 +2426,8 @@ def native_finalize(window):
             "engine_time": rec["engine_time"],
             "displacement": [native_r6(disp[0]), native_r6(disp[1])] if disp else None,
         }
+
+    native_anim_assertions(ticks, window.sequence, add)
 
     failed = [a["name"] for a in assertions if not a["pass"]]
     doc = {
@@ -2641,6 +2805,8 @@ def native_map_finalize(window):
             "engine_time": rec["engine_time"],
             "displacement": [native_r6(d[0]), native_r6(d[1])] if d else None,
         }
+
+    native_anim_assertions(ticks, window.sequence, add)
 
     failed = [a["name"] for a in assertions if not a["pass"]]
     doc = {
