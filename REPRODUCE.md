@@ -34,9 +34,9 @@ launcher/replay paths are unchanged rollback):
 
 | Repo | Branch | Head |
 |---|---|---|
-| testroom (this repo) | `main` | `e86427d8ba4bf3b92234d9df5186a02540ab7369` (P3-6 identifier renames, names only; the docs consolidation commit follows it; base `42b5ec68a74d6623cc0373901b579f9c55dedb01` = P3-2a + P3-2b) |
-| client | `p3/testroom-native-input-range` | `1db591373798d3db1eb8b3d276abac8b5fd79923` (P3-5a bench instrumentation is a separate commit `ab0f680` on `p3/bench-instrumentation`, bench env off by default, no change to the S3d binaries) |
-| neoeter | `integration/native-clients-20261229` | `5a37137a3868f261c07dd2718bd288858d32b08c` (P3-4 GLES alpha test; P3-5a adds commits after it: `d7d4db3` on `p3/bench-present-mode`, bench env off by default) |
+| testroom (this repo) | `main` | `00ec2d1` (P3-6: `e86427d` identifier renames + `00ec2d1` docs consolidation; base `42b5ec6` = P3-2a + P3-2b) |
+| client | `integration/native-clients-20261229` | `ab0f680` (P3-5a bench instrumentation, env off by default; parent `1db5913` is the S3d tuple) |
+| neoeter | `integration/native-clients-20261229` | `d7d4db3` (P3-5a bench present mode; P3-4 GLES alpha fix in `5a37137`) |
 | neoeter-python | `integration/native-clients-20261229` | `df059d7152174a46f425c6b6bd82f1d01471fe7c` |
 | neoeter-dotnet | `integration/native-clients-20261229` | `a552e94f9770b72cc88782763a035ebd006094bc` |
 
@@ -48,6 +48,10 @@ stored under `work/phase3-p31/` (canonical `builds/` untouched): sha256
 GL `cde631d559539837b4741dbe0e4a8a62b65ac5dba8032fcc6841d26bdfec676b`,
 VK `c68b87e87d8cb25011cf1b93ef091dfdbca7086ec2efb86d7b29bc11911615fa`,
 GLES `328230f5d2fa35460a07abc49f2869a0697159310afa60945fa1e9c19259f739`.
+P3-5a bench builds (`bench-client-*`, client `ab0f680` + neoeter `d7d4db3`; bench env off by default):
+GL `8dba544f33c3665c7ace347fb0b73421711b6fada171e0bc48ffe54cafaacfa1`,
+VK `8c6088e6dd8ea70235aed7db9f5adfe8094c89b4345ffbf2e4b5c4657514ba15`,
+GLES `c43c1b0bdbc968c6f55db05c75fc19ad4f83fe9992d34e8b9c255de894b0df59`.
 The matrix below was executed on the VM against these binaries and the
 `036cc73` harness (headless image, `--network none`). P3-6 (`e86427d`) re-ran
 the gates after the renames with the same three binaries: default GL 13/13,
