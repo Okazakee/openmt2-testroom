@@ -26,11 +26,33 @@ fresh machine. The suite was executed end-to-end this way on 2026-12-27.
 
 ## Tested revisions
 
-### Current revisions — Phase 3 / R10 S3d (2026-12-30)
+### Final reconciliation tuple (2026-12-31)
+Current tested revisions after the identifier cleanup, the fixture-time fix and the devkit prefix packaging:
+| Repo | Branch | Head |
+|---|---|---|
+| testroom (this repo) | `main` | `bf5f4d5` (identifier cleanup `f1191fa`, fixture lighting pin) + this docs commit |
+| client | `integration/native-clients` | `e87ad42b759abc0e835519e8666a4402bf46552e` (CMake/CTest identifier cleanup, `E06_TESTROOM_*` deprecated aliases) |
+| neoeter | `integration/native-clients` | `0216cce6a89d20c854df32176cd65d783075289a` (docs/shaders.md devkit packaging note) |
+| neoeter-python | `integration/native-clients` | `df059d7152174a46f425c6b6bd82f1d01471fe7c` |
+| neoeter-dotnet | `integration/native-clients` | `a552e94f9770b72cc88782763a035ebd006094bc` |
+| devkit | `main` | `c557255ccaef7462df7731c216a104d89129a52f` (shader payload staged from `--neoeter-prefix` installs) |
+Binaries unchanged from the block below (the cleanup touched CMake/CTest and the harness only): GL `cde631d5…`,
+VK `c68b87e8…`, GLES `328230f5…` (S3d) and GL `8dba544f…`, VK `8c6088e6…`, GLES `c43c1b0b…` (bench).
+Gates at this tuple: fixtures 7/7 × GL/VK/GLES (lighting-dependent `fx_terrain` pins `OPENMT2_TIME=3.16` in the
+driver; no golden change), default GL 13/13, selftest 131 PASS; native `c3_native_move`/`c3_native_map`/`c3_native_map_open` × GL/VK/GLES with
+`--frozen-clip-negative` at the previous tuple (`bc029d0`); at this tuple native GL 3/3 + `--frozen-clip-negative`
+was rerun on `39351d1` (VK/GLES native not rerun: the cleanup and the fixture pin touch neither native code nor
+the native scenarios); pack 75/75, goldens 22/22; CTest `testroom_selftest` +
+`testroom_run` (new names) `ctest -R testroom` 2/2; archive-check of old `e07-native-trace-4` PASS.
+Fixtures that depend on day/night lighting: only `fx_terrain` today — run it pinned or at the golden's hour.
 
-The revision tested by this testroom is the S3d tuple (native opt-in; the
-default selection stays the legacy 13 non-native scenarios, and the legacy
-launcher/replay paths are unchanged rollback):
+### Merged-era tuple — 2026-12-30 (superseded by the block above)
+
+This block records the merged-era tuple (native opt-in; the default selection stays the legacy 13 non-native
+scenarios, and the legacy launcher/replay paths are unchanged rollback). The binaries named "S3d" below were
+built from client `1db5913` + neoeter `55f8a00` (the S3d witness build); the matrix was produced with those
+binaries and re-run at the merged-era tuple (client `ab0f680` + neoeter `d7d4db3`, harness `e86427d`; the heads
+in this table are the merged-era ones):
 
 | Repo | Branch | Head |
 |---|---|---|
