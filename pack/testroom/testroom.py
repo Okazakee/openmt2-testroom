@@ -100,7 +100,10 @@ def scenario_text():
     global TEXT
     TEXT = grpText.Generate()
     grpText.SetText(TEXT, "OpenMT2 testroom")
-    grpText.SetFontName(TEXT, "Arial")
+    # P3-2b: the bundled font replaces the system-font lookup ("Arial" was
+    # resolved by fontconfig to the image's NotoSans, so the old golden
+    # depended on the host font set); see bundled_font() above.
+    grpText.SetFontName(TEXT, bundled_font())
     grpText.SetFontColor(TEXT, 1.0, 0.9, 0.3)
     grpText.SetPosition(TEXT, 200, 500)
     grpText.Update(TEXT)
@@ -447,12 +450,66 @@ def scenario_fx_terrain():
     for _i in range(3):
         background.Update(0.0, 0.0, 0.0)
     return run_panel(draw_fx_terrain)
-    return run_panel(draw_fx_terrain)
+
+
+# --- P3-2b bundled font: deterministic text rendering without any system
+# --- font lookup.  FontLocator (neoeter src/render/font/freetype/
+# --- FontLocator.cpp) resolves the face name in this order: the name as a
+# --- readable file path, $OPENMT2_FONT, fontconfig(family), fontconfig
+# --- sans-serif, the FHS fallback list.  CResourceManager lowercases every
+# --- resource name and maps '/' to '\\' (__GetFileCRC), so a pack path cannot
+# --- be used as the face name; instead the scenario points $OPENMT2_FONT at
+# --- the bundled DejaVu Sans (pack/testroom/fonts/DejaVuSans.ttf, Bitstream
+# --- Vera / Arev license, see fonts/DejaVuSans-LICENSE.txt) and passes a
+# --- slash-free face name the locator has not cached yet (its cache is per
+# --- name; the startup UI font was resolved before this script runs).  The
+# --- value is made absolute because the client cwd is the RUN_DIR copy.
+FONT_FACE = "OpenMT2BundledDejaVu"
+FONT_FILE = "pack/testroom/fonts/DejaVuSans.ttf"
+
+
+def bundled_font(size=0):
+    os.environ["OPENMT2_FONT"] = os.path.abspath(FONT_FILE)
+    if size:
+        return "%s:%d" % (FONT_FACE, size)
+    return FONT_FACE
+
+
+FX_FONT_SMALL = None
+FX_FONT_LARGE = None
+
+
+def draw_fx_font():
+    if FX_FONT_SMALL is None or FX_FONT_LARGE is None:
+        return
+    grpText.Render(FX_FONT_SMALL)
+    grpText.Render(FX_FONT_LARGE)
+
+
+def scenario_fx_font():
+    global FX_FONT_SMALL, FX_FONT_LARGE
+    FX_FONT_SMALL = grpText.Generate()
+    grpText.SetText(FX_FONT_SMALL, "OpenMT2 font 12")
+    grpText.SetFontName(FX_FONT_SMALL, bundled_font())
+    grpText.SetFontColor(FX_FONT_SMALL, 1.0, 0.9, 0.3)
+    grpText.SetPosition(FX_FONT_SMALL, 200, 480)
+    grpText.Update(FX_FONT_SMALL)
+    FX_FONT_LARGE = grpText.Generate()
+    grpText.SetText(FX_FONT_LARGE, "OpenMT2 font 24")
+    grpText.SetFontName(FX_FONT_LARGE, bundled_font(24))
+    grpText.SetFontColor(FX_FONT_LARGE, 0.85, 0.95, 1.0)
+    grpText.SetPosition(FX_FONT_LARGE, 200, 520)
+    grpText.Update(FX_FONT_LARGE)
+    print("testroom: fx_font sizes %s %s" % (
+        grpText.GetSize(FX_FONT_SMALL), grpText.GetSize(FX_FONT_LARGE)))
+    return run_panel(draw_fx_font)
+
 
 
 SCENARIOS = {
     "clear": scenario_clear,
     "fx_terrain": scenario_fx_terrain,
+    "fx_font": scenario_fx_font,
     "texture": scenario_texture,
     "text": scenario_text,
     "ui_2d": scenario_ui_2d,

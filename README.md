@@ -41,7 +41,7 @@ commits and the reproduction procedure are in `REPRODUCE.md`.
 | `e06_testroom.py` | the driver: `run` / `accept` / `selftest`, plus the four `c3_*` scenarios and `selftest-c3`; since Stage B2 the default `run` list is the 9 E06 + 4 c3 scenarios |
 | `run_testroom.sh` | thin wrapper: `run_testroom.sh run [scenario…]` |
 | `run_testroom_3c.sh` | E07 3C scene launcher: legacy interactive mode on the desktop (default), `--native` for the native 3C live scene, or `--replay <sequence>` |
-| `goldens/<scenario>.png`, `goldens/SHA256SUMS` | the 21 accepted golden frames: the 9 E06 frames, the 4 E07 3C goldens (`c3_move`, `c3_camera`, `c3_anim`, `c3_interactive`), the 3 native opt-in goldens (`c3_native_move`, `c3_native_map`, `c3_native_map_open`) and the 4 P3-2a fixture goldens (`fx_multimaterial`, `fx_alpha_test`, `fx_alpha_blend`, `fx_lighting`) and the P3-2b terrain fixture golden (`fx_terrain`; 1024x768 RGB), captured from the synthetic scenes. The default run selection is still the 13 non-native scenarios; the three native goldens and the five fixture goldens are compared only when those scenarios are named explicitly |
+| `goldens/<scenario>.png`, `goldens/SHA256SUMS` | the 22 accepted golden frames: the 9 E06 frames, the 4 E07 3C goldens (`c3_move`, `c3_camera`, `c3_anim`, `c3_interactive`), the 3 native opt-in goldens (`c3_native_move`, `c3_native_map`, `c3_native_map_open`), the 4 P3-2a fixture goldens (`fx_multimaterial`, `fx_alpha_test`, `fx_alpha_blend`, `fx_lighting`) and the two P3-2b fixture goldens (`fx_terrain`, `fx_font`; 1024x768 RGB), captured from the synthetic scenes. The default run selection is still the 13 non-native scenarios; the three native goldens and the six fixture goldens are compared only when those scenarios are named explicitly |
 | `ci/` | session and headless CI scripts plus the derived devkit Dockerfile |
 | `REPRODUCE.md` | tested revisions, build and run procedure on a fresh machine |
 
@@ -87,8 +87,8 @@ The default `run` list is the 9 E06 scenarios followed by the 4 E07 3C
 scenarios (`c3_move`, `c3_camera`, `c3_anim`, `c3_interactive`), 13 scenarios
 per backend = 39 runs across GL/VK/GLES. Opt-in scenarios are never in the
 default list: the three native 3C witnesses (`c3_native_move`, `c3_native_map`,
-`c3_native_map_open`) and the five fixture scenarios (`fx_multimaterial`,
-`fx_alpha_test`, `fx_alpha_blend`, `fx_lighting`, `fx_terrain`) run only when named
+`c3_native_map_open`) and the six fixture scenarios (`fx_multimaterial`,
+`fx_alpha_test`, `fx_alpha_blend`, `fx_lighting`, `fx_terrain`, `fx_font`) run only when named
 explicitly (`python3 e06_testroom.py run fx_multimaterial ...`). `accept` is
 never invoked by the CI scripts. Legacy `accept` writes a golden only after
 every assertion passes; native and P3-2a fixture `accept` are stage-only
@@ -107,11 +107,23 @@ golden per backend):
 | alpha-blend TGA `fx_blend.tga` | `fx_alpha_blend` | background `(64,128,192)` and blended `(152,154,126)` (alpha 128 mix) | interface pass `ALPHABLENDENABLE TRUE`, `SRCALPHA`/`INVSRCALPHA` (`grpImage.Render`) |
 | lighting pair `fx_lit.gr2`, `fx_unlit.gr2` | `fx_lighting` | lit quad `(91,18,18)`/`(16,24,79)` vs unlit exact texture `(200,40,40)`/`(40,60,200)` | `SetGameRenderState` + `SetOmniLight` vs `SetInterfaceRenderState` (`LIGHTING FALSE`) |
 | terrain map `pack/testroom/fx_terrain/` + `fx_terrain_ground.tga`/`fx_terrain_rock.tga` | `fx_terrain` | ground pixel `(52,118,73)` and rock pixel `(129,95,58)` (two splat textures, distinct), both halves non-background, in-frame splat assertion (>=1 patch, >=2 splats, textures 1 and 2) | `app.RenderGame` -> `CMapOutdoorRender::RenderTerrain` -> `__RenderTerrain_RenderHardwareTransformPatch` -> `__HardwareTransformPatch_RenderPatchSplat` (per-patch splat pass, `pack/testroom/map` style map with `ViewRadius 64`) |
+| bundled font `pack/testroom/fonts/DejaVuSans.ttf` (2.37, Bitstream Vera / Arev license, `fonts/DejaVuSans-LICENSE.txt`) | `fx_font` (and the re-promoted `text` golden) | 12 px glyph pixel `(255,230,77)` and 24 px glyph pixel `(217,242,255)`, both text bands non-background | `grpText.SetFontName` -> `CGraphicText` `.fnt` resource -> `CFontRasterizer` -> `FontLocator_FindFontFile`; the scenario points `$OPENMT2_FONT` at the bundled ttf and uses the slash-free face name `OpenMT2BundledDejaVu` (no fontconfig, no FHS lookup). The old `text` golden was rendered with the image NotoSans (`Arial` via fontconfig) and was re-promoted with the bundled font |
 
-Shadow maps: the client's shadow pass (`CMapOutdoorRender::
-CreateCharacterShadowTexture` needs an R5G6B5 render target and the map
-shadow assets) is not available to the testroom pack; no shadow fixture is
-claimed here (P3-2a report documents the gap).
+Water, particles and shadows (P3-2b gaps, exact file:line in the report):
+water is reachable (`background.RenderWater`, called from `RenderGame`) but
+`CMapOutdoorRender::LoadWaterTexture` hardcodes 30 assets under
+`ymir work/special/water/NN.dds` and `RenderWater` picks the frame from the
+wall clock (`ELTimer_GetMSec()/70 % 30`) plus a `random_range` wave offset, so
+no stable golden exists without a client hook; the effect module
+(`effect.RegisterEffect/CreateEffect/Update/Render`) is bound and driven by
+`RenderGame`, but `CreateEffect` needs a selected character instance and an
+`.mse` particle script (`emitterproperty`/`particleproperty`) that the pack
+does not carry; the static shadow pass is gated on a tile shadow texture
+(`MapOutdoorRenderHTP.cpp`: `m_bDrawShadow && pTerrain->GetShadowTexture()`),
+which `fx_terrain` now provides as a neutral white 256x256 DXT1 `shadowmap.dds`
+(loaded: `CTerrain::LoadShadowTexture` succeeds), but a probe scenario with
+`background.SetShadowLevel(SHADOW_ALL)` and the `fx_cutout` actor rendered no
+character-shadow pixels yet.
 
 Environment knobs:
 
@@ -824,7 +836,8 @@ ctest --test-dir <build> -R '^e06_testroom' --output-on-failure
 - All files in this repository are original work produced for the E06 testroom and the E07 3C scene.
 - `pack/testroom/tile.tga`, `pack/testroom/model.gr2` and `pack/testroom/anim_quad.gr2` are synthetic assets generated by `tools/make_synthetic_gr2.py` and `tools/make_animated_gr2.py` (`--check` verifies the committed bytes). No proprietary game assets, game data, client packs or third-party content are included.
 - `pack/testroom/map`, `pack/testroom/map_open` and `pack/testroom/textureset/testroom_texset.txt` are synthetic, original map fixtures generated by `tools/make_map_tile.py` (`--check` verifies them); no editor output, game pack or extracted data is used (`pack/testroom/map_PROVENANCE.txt`).
-- `goldens/*.png` are the accepted frames rendered by the OpenMT2 client from those synthetic scenes (1024x768 RGB) by `e06_testroom.py accept` (the 9 E06 frames, the 4 E07 3C goldens `c3_move`, `c3_camera`, `c3_anim`, `c3_interactive` promoted in Stage B2 after cross-backend verification, the native 3C witness goldens `c3_native_move`, `c3_native_map`, `c3_native_map_open`, and the 4 P3-2a fixture goldens `fx_multimaterial`, `fx_alpha_test`, `fx_alpha_blend`, `fx_lighting`, and the P3-2b `fx_terrain` golden promoted through the same stage/promote flow; 21 goldens total); `goldens/SHA256SUMS` lists them.
+- `goldens/*.png` are the accepted frames rendered by the OpenMT2 client from those synthetic scenes (1024x768 RGB) by `e06_testroom.py accept` (the 9 E06 frames, the 4 E07 3C goldens `c3_move`, `c3_camera`, `c3_anim`, `c3_interactive` promoted in Stage B2 after cross-backend verification, the native 3C witness goldens `c3_native_move`, `c3_native_map`, `c3_native_map_open`, the 4 P3-2a fixture goldens `fx_multimaterial`, `fx_alpha_test`, `fx_alpha_blend`, `fx_lighting`, and the P3-2b `fx_terrain` and `fx_font` goldens promoted through the same stage/promote flow; the `text` golden was re-promoted with the bundled DejaVu Sans (the pre-P3-2b frame, rendered with the image NotoSans, is in git history at `b624cac`; 22 goldens total); `goldens/SHA256SUMS` lists them.
+- `pack/testroom/fonts/DejaVuSans.ttf` (DejaVu fonts 2.37, unmodified) is the one bundled third-party file; it is distributed under the Bitstream Vera / Arev licenses reproduced in `pack/testroom/fonts/DejaVuSans-LICENSE.txt`. The scenario points `$OPENMT2_FONT` at it.
 - `pack/testroom/fx_terrain/`, `pack/testroom/textureset/fx_terrain_texset.txt`, `pack/testroom/fx_terrain_ground.tga`, `pack/testroom/fx_terrain_rock.tga` are the original synthetic P3-2b terrain fixture generated by `tools/make_terrain_fixture.py` (`--check` verifies them); no proprietary or extracted content (`pack/testroom/fixtures_PROVENANCE.txt`).
 - `pack/testroom/fx_red.tga`, `fx_cyan.tga`, `fx_cutout.tga`, `fx_blend.tga`, `fx_multi.gr2`, `fx_cutout.gr2`, `fx_cutout.msm`, `fx_lit.gr2`, `fx_unlit.gr2` are original synthetic P3-2a fixtures generated by `tools/make_fixture_textures.py`, `tools/make_multimaterial_gr2.py`, `tools/make_cutout_actor.py`, `tools/make_lighting_gr2.py` (`--check` verifies them); no proprietary, third-party or extracted content is used (`pack/testroom/fixtures_PROVENANCE.txt`).
 - The upstream OpenMT2 repositories (and the fork branches) declare no license file; this repository carries no separate license file either.

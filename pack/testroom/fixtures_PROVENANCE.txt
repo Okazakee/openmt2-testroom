@@ -63,3 +63,19 @@ with a near distance of 20000. The scenario fx_terrain (opt-in) loads the map
 with background.Initialize/LoadMap, renders it through app.RenderGame and
 asserts the rendered splat pass (patches/splats/texture set) plus two pixel
 samples and two regions; golden goldens/fx_terrain.png.
+Also generated for the tile: 000000/shadowmap.dds, a solid white 256x256 DXT1
+texture (all-white blocks; no static shadow). CTerrain::LoadShadowTexture
+(client src/map/AreaTerrain.cpp) loads it and the terrain render's shadow pass
+(client src/map/MapOutdoorRenderHTP.cpp) only runs when the tile carries that
+texture; a neutral white map keeps the fx_terrain pixels unchanged while the
+shadow pass (and its character-shadow stage 1) becomes reachable.
+
+P3-2b bundled font (pack/testroom/fonts/DejaVuSans.ttf, sha256
+6038a160b491e121c1f12c7bccb4a9c8730296e3adc1086a059404ed84b7451c):
+DejaVu fonts 2.37, unmodified, the only third-party file in this pack. License:
+Bitstream Vera / Arev, verbatim text in
+pack/testroom/fonts/DejaVuSans-LICENSE.txt (source
+https://dejavu-fonts.github.io/License.html). The text/fx_font scenarios point
+$OPENMT2_FONT at the bundled file and use the slash-free face name
+OpenMT2BundledDejaVu, so FontLocator resolves it from the env before
+fontconfig/FHS (no system font lookup).

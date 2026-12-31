@@ -131,6 +131,31 @@ def shadow_raw():
     return b"\xff" * (SHADOW_X * SHADOW_Y * 2)
 
 
+# Static shadow texture: the terrain shadow pass (client
+# src/map/MapOutdoorRenderHTP.cpp, "if (m_rkOwner.m_bDrawShadow &&
+# pTerrain->GetShadowTexture())") only runs when the tile carries a shadow
+# texture loaded from shadowmap.dds (CTerrain::LoadShadowTexture, client
+# src/map/AreaTerrain.cpp).  Without it the whole pass, including the
+# character-shadow stage 1, is skipped.  A solid white 256x256 DXT1 tile is
+# neutral under the pass's MODULATE static stage (no darkening) while the
+# character shadow render target stays visible.
+def shadow_dds():
+    import struct as _s
+    fourcc = b"DXT1"
+    header = bytearray()
+    header += b"DDS "
+    header += _s.pack("<7I", 124, 0x1007 | 0x80000, SHADOW_Y, SHADOW_X,
+                      SHADOW_X * SHADOW_Y // 2, 0, 1)
+    header += b"\x00" * 44                      # dwReserved1[11]
+    header += _s.pack("<2I", 32, 0x4) + fourcc + b"\x00" * 20
+    header += _s.pack("<5I", 0x1000, 0, 0, 0, 0)  # caps..reserved2
+    assert len(header) == 128, len(header)
+    # all-white DXT1 block: colour0 = colour1 = 0xFFFF, 4-bit indices all 0
+    block = _s.pack("<HH", 0xFFFF, 0xFFFF) + b"\x00\x00\x00\x00"
+    blocks = (SHADOW_X // 4) * (SHADOW_Y // 4)
+    return bytes(header) + block * blocks
+
+
 def map_files(tile_id="000000"):
     return {
         "MapProperty.txt": MAP_PROPERTY.encode(),
@@ -145,6 +170,7 @@ def map_files(tile_id="000000"):
         tile_id + "/tile.raw": tile_raw(),
         tile_id + "/water.wtr": water_wtr(),
         tile_id + "/shadowmap.raw": shadow_raw(),
+        tile_id + "/shadowmap.dds": shadow_dds(),
     }
 
 

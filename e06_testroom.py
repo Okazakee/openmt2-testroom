@@ -60,7 +60,7 @@ SCENARIOS = ["clear", "ui_2d", "ui_3d", "camera", "texture", "text", "model", "a
 # tools/make_multimaterial_gr2.py, tools/make_cutout_actor.py and
 # tools/make_lighting_gr2.py.
 FIXTURE_SCENARIOS = ["fx_multimaterial", "fx_alpha_test", "fx_alpha_blend",
-                     "fx_lighting", "fx_terrain"]
+                     "fx_lighting", "fx_terrain", "fx_font"]
 # Per-scenario expectations checked on the captured frame.  A scenario has to
 # satisfy its own assertions before its output can become a golden: a blank
 # frame or a missing shape must fail, not merely differ from a picture.
@@ -85,8 +85,11 @@ EXPECTATIONS = {
                 "samples": [(132, 132, (200, 40, 40)), (140, 132, (40, 60, 200))],
                 "regions": {"checker": (128, 128, 64, 64)}},
     "text": {"min_colors": 2,
-             "samples": [(224 + 7, 505, (224, 203, 72))],
-             "regions": {"glyphs": (200, 505, 109, 16)}},
+             # P3-2b: glyph pixels of the bundled DejaVu Sans (the "Arial"
+             # system-font lookup was replaced, see testroom.py bundled_font);
+             # the old golden was rendered with the image NotoSans.
+             "samples": [(204, 504, (255, 230, 77)), (201, 509, (255, 230, 77))],
+             "regions": {"glyphs": (200, 504, 114, 11)}},
     # GR2 model: synthetic rigid quad (model.gr2) textured with tile.tga,
     # same camera as ui_3d plus grp.SetOmniLight (the client's scene lights).
     # 8x8 checker cells stay flat under the per-vertex lighting, so the sampled
@@ -159,6 +162,12 @@ EXPECTATIONS = {
                                (860, 600, (129, 95, 58))],
                    "regions": {"ground": (530, 400, 170, 300),
                                "rock": (780, 400, 200, 300)}},
+    # fx_font: the bundled DejaVu Sans (pack/testroom/fonts, Bitstream Vera /
+    # Arev license) rendered through grpText at the default 12 px and at 24 px
+    # with the face resolved from $OPENMT2_FONT, no system font lookup.
+    "fx_font": {"min_colors": 2,
+                "samples": [(264, 483, (255, 230, 77)), (209, 526, (217, 242, 255))],
+                "regions": {"small": (200, 483, 104, 12), "large": (200, 526, 206, 23)}},
 }
 
 

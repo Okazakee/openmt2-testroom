@@ -6,13 +6,14 @@ selftests (`selftest`, `selftest-c3`), the headless CI scripts, the interactive
 3C launcher (`run_testroom_3c.sh`, `--native`, `--replay`, `--ticks`) and the
 sixteen golden PNGs (nine E06 + four E07 3C + three native opt-in), plus the
 four P3-2a fixture goldens (`fx_multimaterial`, `fx_alpha_test`,
-`fx_alpha_blend`, `fx_lighting`), the P3-2b terrain fixture golden
-(`fx_terrain`; 21 goldens total). The
+`fx_alpha_blend`, `fx_lighting`) and the two P3-2b fixture goldens
+(`fx_terrain`, `fx_font`; 22 goldens total; the `text` golden was re-promoted
+with the bundled DejaVu Sans). The
 consolidated default suite is 13 scenarios (9 E06 + 4 E07 3C) per backend =
 39 runs across GL/VK/GLES, driven by the automated driver and the headless CI
 path; the three native scenarios (`c3_native_move`, `c3_native_map`,
-`c3_native_map_open`) and the five fixture scenarios (`fx_multimaterial`, `fx_alpha_test`,
-`fx_alpha_blend`, `fx_lighting`, `fx_terrain`) are opt-in and run
+`c3_native_map_open`) and the six fixture scenarios (`fx_multimaterial`, `fx_alpha_test`,
+`fx_alpha_blend`, `fx_lighting`, `fx_terrain`, `fx_font`) are opt-in and run
 only when named explicitly. The
 client and engine changes it exercises are published as branches on the
 Okazakee forks of the OpenMT2 repositories (no pull requests opened, upstream
