@@ -11,7 +11,8 @@ plus the 4 E07 3C scenarios (`c3_move`, `c3_camera`, `c3_anim`,
 repository carries the automated driver (`testroom_driver.py`
 `run`/`accept`/`selftest`/`selftest-c3`), the headless CI path
 (`ci/testroom_ci_headless.sh` -> `ci/testroom_ci.sh`) and the interactive 3C launcher
-(`run_testroom.sh`, `--replay`, `--ticks`).
+(`run_testroom.sh`, `--replay`, `--ticks`). Identifiers renamed in P3-6 are
+mapped in "Identifiers (old -> new)" below.
 
 Repository: `Okazakee/openmt2-testroom` — harness, synthetic fixtures, goldens,
 CI scripts and reproduction instructions. The client and engine changes are on
@@ -39,11 +40,61 @@ commits and the reproduction procedure are in `REPRODUCE.md`.
 | `tools/make_synthetic_gr2.py`, `tools/make_animated_gr2.py`, `tools/make_actor_gr2.py`, `tools/make_map_tile.py`, `tools/make_fixture_textures.py`, `tools/make_multimaterial_gr2.py`, `tools/make_cutout_actor.py`, `tools/make_lighting_gr2.py` | their generators (`--check` verifies the committed assets) |
 | `pack/testroom/fixtures_PROVENANCE.txt` | P3-2a fixture provenance note (original generated content, per-fixture purpose and generator) |
 | `testroom_driver.py` | the driver: `run` / `accept` / `selftest`, plus the four `c3_*` scenarios and `selftest-c3`; since Stage B2 the default `run` list is the 9 E06 + 4 c3 scenarios |
-| `run_testroom.sh` | thin wrapper: `run_testroom.sh run [scenario…]` |
 | `run_testroom.sh` | E07 3C scene launcher: legacy interactive mode on the desktop (default), `--native` for the native 3C live scene, or `--replay <sequence>` |
 | `goldens/<scenario>.png`, `goldens/SHA256SUMS` | the 22 accepted golden frames: the 9 E06 frames, the 4 E07 3C goldens (`c3_move`, `c3_camera`, `c3_anim`, `c3_interactive`), the 3 native opt-in goldens (`c3_native_move`, `c3_native_map`, `c3_native_map_open`), the 4 P3-2a fixture goldens (`fx_multimaterial`, `fx_alpha_test`, `fx_alpha_blend`, `fx_lighting`) and the two P3-2b fixture goldens (`fx_terrain`, `fx_font`; 1024x768 RGB), captured from the synthetic scenes. The default run selection is still the 13 non-native scenarios; the three native goldens and the six fixture goldens are compared only when those scenarios are named explicitly |
 | `ci/` | session and headless CI scripts plus the derived devkit Dockerfile |
 | `REPRODUCE.md` | tested revisions, build and run procedure on a fresh machine |
+
+## Identifiers (old -> new)
+
+P3-6 renamed the internal project identifiers to descriptive names. Old names
+have no file aliases (every caller in this repository was updated); the
+compatibility rules that do exist are listed at the end.
+
+| Old | New | Scope |
+|---|---|---|
+| `e06_testroom.py` | `testroom_driver.py` | driver: entry point, messages, usage |
+| `ci/e06_ci.sh` | `ci/testroom_ci.sh` | CI entry point |
+| `ci/e06_ci_headless.sh` | `ci/testroom_ci_headless.sh` | headless wrapper |
+| `ci/e06_artifacts.py` | `ci/testroom_artifacts.py` | artifact/contact-sheet helper |
+| `ci/e07_sdl_probe.c` | `ci/testroom_sdl_probe.c` | SDL window probe compiled by `ci/runtime_probe.sh` |
+| `run_testroom_3c.sh` | `run_testroom.sh` | 3C scene launcher, same options (the old 3-line `run_testroom.sh` driver shim is gone: call `python3 testroom_driver.py run ...` directly) |
+| `pack/testroom/e07_actor.gr2`, `e07_actor_idle.gr2`, `e07_actor_move.gr2` | `actor.gr2`, `actor_idle.gr2`, `actor_move.gr2` | pack actor assets, `actor.msm` / `actor_*.msa` references, `tools/make_actor_gr2.py` |
+| `pack/testroom/sequences/e07_smoke.json` | `pack/testroom/sequences/testroom_smoke.json` | replay smoke sequence (manifest, `ci/pack.SHA256SUMS`, captures `testroom_smoke_{move,orbit}.tga`) |
+| `e07-native-trace-4` | `testroom-native-trace-4` | native trace schema written by the scene and required by a fresh `run`/`accept` |
+| `OPENMT2_E07_MODE` | `OPENMT2_TESTROOM_MODE` | scene entry mode; the old name is a deprecated alias (one-line warning) |
+| `E06_RUN_DIR`, `E06_GOLDEN_DIR`, `E06_BUILD`, `E06_STDLIB`, `E06_TIMEOUT`, `E06_HARNESS`, `E06_RUNTIME`, `E06_LABEL`, `E06_RUN_ID`, `E06_HEADLESS_IMAGE`, `E06_HEADLESS_INNER`, `E06_XVFB_DISPLAY`, `E06_XVFB_SCREEN` | same names with `TESTROOM_` | driver and CI knobs; the old `E06_*` names are accepted as fallbacks |
+| `E07_RUNTIME`, `E07_STDLIB`, `E07_RUN_DIR` | `TESTROOM_RUNTIME`, `TESTROOM_STDLIB`, `TESTROOM_RUN_DIR` | launcher knobs; the old names are accepted as fallbacks |
+| scene helpers `e07_*`, constants `E07_*` | `testroom_*`, `TESTROOM_*` | `pack/testroom/testroom.py` internals (`tools/check_clip_wrap.py` follows) |
+
+Kept on purpose (not renamed):
+
+- the E06/E07 historical record in `REPRODUCE.md`, the `E06` / `E07 3C`
+  scenario family labels and the `c3_*` scenario and witness names (3C is the
+  genre term; `c3_*` is descriptive);
+- the committed sequence schemas `e07-3c-replay-1`, `e07-native-replay-1` and
+  the replay trace schema `e07-3c-trace-1` (embedded in committed pack
+  sequences and archived evidence);
+- the remaining scene control variables `OPENMT2_E07_SEQUENCE`,
+  `OPENMT2_E07_TICKS`, `OPENMT2_E07_SHOT`, `OPENMT2_E07_MUTATE`,
+  `OPENMT2_E07_BREAK`, `OPENMT2_E07_FAIL_AFTER_CREATE`, `OPENMT2_E07_MAP`
+  (`OPENMT2_TESTROOM_MUTATE` / `OPENMT2_TESTROOM_BREAK` are different, existing
+  legacy-E06 controls and must not collide with them);
+- path conventions outside this repository: the harness directory
+  `projects/e06-testroom`, `test-results/e06-run`, `test-results/e06-golden`,
+  `test-results/e06-m4-*-headless`, `builds/e07-<backend>`, and the client-side
+  CTest names `e06_testroom_selftest` / `e06_testroom_run` with the cmake
+  variables `E06_TESTROOM_HARNESS` / `E06_TESTROOM_HEADLESS`.
+
+Compatibility:
+
+- old trace schema names `e07-native-trace-1..4` are readable (read-only)
+  through `python3 testroom_driver.py archive-check <scenario> <trace.json>`;
+  a fresh run/accept requires `testroom-native-trace-4`;
+- old env names (`OPENMT2_E07_MODE`, `E06_*`, `E07_RUNTIME/STDLIB/RUN_DIR`)
+  are accepted with the new names preferred; nothing else needed an alias;
+- the `goldens/` bytes, the scenario names and the default 13-scenario list
+  did not change with the rename.
 
 ## Pack index files
 
@@ -125,18 +176,22 @@ which `fx_terrain` now provides as a neutral white 256x256 DXT1 `shadowmap.dds`
 `background.SetShadowLevel(SHADOW_ALL)` and the `fx_cutout` actor rendered no
 character-shadow pixels yet.
 
-Environment knobs:
+Environment knobs: the descriptive `TESTROOM_*` names are current; the
+historical `E06_*` names (and the launcher's `E07_RUNTIME` / `E07_STDLIB` /
+`E07_RUN_DIR`) are accepted as deprecated fallbacks with a one-line warning
+(full list in "Identifiers (old -> new)").
 
 | Variable | Effect |
 |---|---|
 | `TESTROOM_RUN_DIR`, `TESTROOM_GOLDEN_DIR`, `TESTROOM_BUILD`, `TESTROOM_STDLIB`, `TESTROOM_TIMEOUT` | driver overrides (per-backend run dirs/goldens, build path, stdlib, timeout) |
+| `TESTROOM_HARNESS`, `TESTROOM_RUNTIME` | harness checkout (pack source) and devkit runtime library directory |
+| `OPENMT2_TESTROOM_MUTATE=1` | scenario skips one bar / the text draw / the model / the motion control / the input dispatch: visual and state regression control |
+| `OPENMT2_TESTROOM_BREAK=1` | scenario raises inside `OnRender`: callback diagnostics control |
+| `OPENMT2_TESTROOM_RUN_DIR`, `OPENMT2_TESTROOM_SHOT` (set by the driver per scenario) | the validated run directory and the RELATIVE capture name handed to the client; the client writes `<run_dir>/captures/<name>` |
 
 `TESTROOM_TIMEOUT` is the per-scenario wall-clock cap in seconds (default 120). The slowest
 scenario is `c3_move` on the software backends (~7 s GL, ~26 s GLES, ~35-40 s Vulkan
 on the 4-core VM); a 40 s cap sat on the boundary under load.
-| `OPENMT2_TESTROOM_MUTATE=1` | scenario skips one bar / the text draw / the model / the motion control / the input dispatch: visual and state regression control |
-| `OPENMT2_TESTROOM_BREAK=1` | scenario raises inside `OnRender`: callback diagnostics control |
-| `OPENMT2_TESTROOM_RUN_DIR`, `OPENMT2_TESTROOM_SHOT` (set by the driver per scenario) | the validated run directory and the RELATIVE capture name handed to the client; the client writes `<run_dir>/captures/<name>` |
 
 ## Testroom gating (E07 D2/D3)
 
@@ -212,19 +267,17 @@ instead of being silently ignored.
 
 ## E07 3C scene (interactive / replay)
 
-Stage B2 status: the four `c3_*` goldens are promoted (`goldens/c3_move.png`,
-`goldens/c3_camera.png`, `goldens/c3_anim.png`, `goldens/c3_interactive.png`;
-`goldens/` holds 16 files = 9 E06 + 4 c3 + 3 native opt-in, `sha256sum -c`
-16/16 OK; the default selection stays the 13 non-native scenarios), they are
-part of the default run list and the headless CI selection (13 scenarios per
-backend, 39 runs), and the only remaining closure item is the manual desktop
-evidence listed under "Host requirements and offline limits".
-
-P3-2a (2026-12-31) adds four opt-in fixture goldens (`fx_multimaterial`,
-`fx_alpha_test`, `fx_alpha_blend`, `fx_lighting`) promoted through the same
-stage/promote flow: `goldens/` now holds 20 PNGs (`sha256sum -c` 20/20); the
-default selection stays the 13 non-native scenarios and the fixture scenarios
-run only when named explicitly.
+Golden inventory (current): `goldens/` holds 22 PNGs (`goldens/SHA256SUMS`,
+`sha256sum -c` 22/22 OK) = 13 default (9 E06 + the 4 E07 3C goldens
+`c3_move`, `c3_camera`, `c3_anim`, `c3_interactive`) + 9 opt-in (the 3 native
+witness goldens `c3_native_move`, `c3_native_map`, `c3_native_map_open` and the
+6 fixture goldens `fx_multimaterial`, `fx_alpha_test`, `fx_alpha_blend`,
+`fx_lighting`, `fx_terrain`, `fx_font`). The default selection is unchanged:
+13 non-native scenarios per backend = 39 runs across GL/VK/GLES; the 9 opt-in
+scenarios run only when named explicitly. The launcher default stays the
+legacy interactive scene (`--native` selects the native live scene); the
+manual desktop evidence listed under "Host requirements and offline limits" is
+the only closure item that cannot be automated headless.
 
 The same pack entry `pack/testroom/testroom.py` also carries the E07 3C
 (Character, Control, Camera) scene. Nothing of the E06 scenarios changes: with
@@ -233,6 +286,10 @@ named by `OPENMT2_TESTROOM_SCENARIO`, 1024x786 request, `Screenshot(); Process()
 Exit()`).
 
 ### Modes and knobs
+
+`OPENMT2_TESTROOM_MODE` replaces the historical `OPENMT2_E07_MODE`: the old
+name is still accepted as a deprecated alias (one-line warning on stderr), the
+other `OPENMT2_E07_*` control variables keep their names.
 
 | Variable | Effect |
 |---|---|
@@ -513,11 +570,13 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   tick. There is no hold or compensation frame in the fixed-step path (the
   old pause-parity hold was removed with the per-update clock: an OnUpdate
   either performs the next tick or finishes the scenario). A FRESH run or
-  accept must produce trace schema `testroom-native-trace-4`; schema 1/2/3 are
-  refused for fresh execution and are read only through
+  accept must produce trace schema `testroom-native-trace-4` (the P3-6 name);
+  schema 1/2/3 are refused for fresh execution and are read only through
   `testroom_driver.py archive-check <scenario> <trace.json>` (B-03; the archived
   schema-1/2/3 traces predate the render-ownership field and cannot be
-  fresh-validated). Every row carries `renders`: the number of drawn frames
+  fresh-validated). `archive-check` accepts the current
+  `testroom-native-trace-1..4` names and the historical `e07-native-trace-1..4`
+  names carried by older evidence bundles. Every row carries `renders`: the number of drawn frames
   owned by that tick's update, exactly 1 in fixed-step including capture
   ticks; `counts.renders_unowned` counts drawn frames with no owning update
   and must be 0. The scene asserts the same (`render_ownership`) and the

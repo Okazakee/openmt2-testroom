@@ -4,11 +4,11 @@ This repository is the harness side of the permanent offline testroom: the
 synthetic scenario pack, the golden-image driver, the negative-control
 selftests (`selftest`, `selftest-c3`), the headless CI scripts, the interactive
 3C launcher (`run_testroom.sh`, `--native`, `--replay`, `--ticks`) and the
-sixteen golden PNGs (nine E06 + four E07 3C + three native opt-in), plus the
-four P3-2a fixture goldens (`fx_multimaterial`, `fx_alpha_test`,
-`fx_alpha_blend`, `fx_lighting`) and the two P3-2b fixture goldens
-(`fx_terrain`, `fx_font`; 22 goldens total; the `text` golden was re-promoted
-with the bundled DejaVu Sans). The
+22 golden PNGs = 13 default (nine E06 + four E07 3C `c3_*`) + 9 opt-in (the
+three native witness goldens `c3_native_move`, `c3_native_map`,
+`c3_native_map_open` and the six fixture goldens `fx_multimaterial`,
+`fx_alpha_test`, `fx_alpha_blend`, `fx_lighting`, `fx_terrain`, `fx_font`; the
+`text` golden was re-promoted with the bundled DejaVu Sans). The
 consolidated default suite is 13 scenarios (9 E06 + 4 E07 3C) per backend =
 39 runs across GL/VK/GLES, driven by the automated driver and the headless CI
 path; the three native scenarios (`c3_native_move`, `c3_native_map`,
@@ -34,11 +34,14 @@ launcher/replay paths are unchanged rollback):
 
 | Repo | Branch | Head |
 |---|---|---|
-| testroom (this repo) | `p3/r10-native-render-ownership` | `036cc73f3908380996e6d80cc7d175e8377a5afa` (docs pin follows) |
-| client | `p3/testroom-native-input-range` | `1db591373798d3db1eb8b3d276abac8b5fd79923` |
-| neoeter | `integration/native-clients-20261229` | `55f8a002931e0380247f145849070cfc237893bc` (includes `87331ad7b1bd690239c63c690394ca3e48f174c1`; the fork advanced externally at 21:28 UTC before the S3d builds, no S3d edit) |
+| testroom (this repo) | `main` | `e86427d8ba4bf3b92234d9df5186a02540ab7369` (P3-6 identifier renames, names only; the docs consolidation commit follows it; base `42b5ec68a74d6623cc0373901b579f9c55dedb01` = P3-2a + P3-2b) |
+| client | `p3/testroom-native-input-range` | `1db591373798d3db1eb8b3d276abac8b5fd79923` (P3-5a bench instrumentation is a separate commit `ab0f680` on `p3/bench-instrumentation`, bench env off by default, no change to the S3d binaries) |
+| neoeter | `integration/native-clients-20261229` | `5a37137a3868f261c07dd2718bd288858d32b08c` (P3-4 GLES alpha test; P3-5a adds commits after it: `d7d4db3` on `p3/bench-present-mode`, bench env off by default) |
 | neoeter-python | `integration/native-clients-20261229` | `df059d7152174a46f425c6b6bd82f1d01471fe7c` |
 | neoeter-dotnet | `integration/native-clients-20261229` | `a552e94f9770b72cc88782763a035ebd006094bc` |
+
+Identifier mapping (old `e06_*` / `e07_*` / `E06_*` / `E07_*` names still found
+in older evidence bundles): `README.md` section "Identifiers (old -> new)".
 
 Client binaries built with the devkit image from the client head worktree,
 stored under `work/phase3-p31/` (canonical `builds/` untouched): sha256
@@ -46,7 +49,11 @@ GL `cde631d559539837b4741dbe0e4a8a62b65ac5dba8032fcc6841d26bdfec676b`,
 VK `c68b87e87d8cb25011cf1b93ef091dfdbca7086ec2efb86d7b29bc11911615fa`,
 GLES `328230f5d2fa35460a07abc49f2869a0697159310afa60945fa1e9c19259f739`.
 The matrix below was executed on the VM against these binaries and the
-`036cc73` harness (headless image, `--network none`).
+`036cc73` harness (headless image, `--network none`). P3-6 (`e86427d`) re-ran
+the gates after the renames with the same three binaries: default GL 13/13,
+native `c3_native_move c3_native_map c3_native_map_open` GL/VK/GLES with
+`--frozen-clip-negative`, the six fixture scenarios + `text` GL/VK/GLES,
+selftest, pack and golden checksums; goldens unchanged.
 
 Evidence matrix (all three backends, final tuple):
 
@@ -79,14 +86,24 @@ are identical to the S3d schema-4 traces (only `renders`,
 removed pause-parity hold never fired in the fixed-step path).
 `test_python_client_api` normal + testroom PASS (35 modules, 2163/2173
 attributes, snapshots unchanged; env probe now fork+exec, VT/FF cases).
-Goldens 16/16 `sha256sum -c` OK and untouched; `ci/pack.SHA256SUMS` 47 entries
-OK (only `testroom.py` hash changed).
+Goldens 16/16 `sha256sum -c` OK and untouched at S3d (the inventory is 22
+after P3-2a + P3-2b); `ci/pack.SHA256SUMS` 47 entries OK (only `testroom.py`
+hash changed at S3d; 75 entries after P3-2b and P3-6).
 
-Rollback (defaults stay legacy): do not pass `--native` to `run_testroom.sh`
-(legacy interactive default) and keep the default 13-scenario suite
-(`ci/testroom_ci.sh` / headless wrapper without `--scenarios`); the canonical
-`builds/client-*` binaries are untouched, and the S3c tuple (`ce1e866` harness,
-`73f19c2` client) remains a valid previous pin if the S3d binaries are dropped.
+Rollback (defaults stay legacy), commands:
+
+- launcher: `./run_testroom.sh` (no `--native`: legacy interactive scene is the
+  default; `--backend vk|gles` selects the renderer);
+- suite: `bash ci/testroom_ci.sh` / `bash ci/testroom_ci_headless.sh gl`
+  without `--scenarios` runs the default 13 non-native scenarios per backend;
+- binaries: the canonical `builds/client-*` binaries are untouched, and the S3c
+  tuple (`ce1e866` harness, `73f19c2` client) remains a valid previous pin if
+  the S3d binaries under `work/phase3-p31/` are dropped;
+- P3-6 rename commit: `git revert e86427d` restores the old file and env names;
+  it is not needed for compatibility, because the old env names
+  (`OPENMT2_E07_MODE`, `E06_*`, `E07_RUNTIME/STDLIB/RUN_DIR`) and the old trace
+  schema names (`e07-native-trace-1..4`, archive-check only) already work.
+
 No data migration is involved.
 
 The tables below are the E06/E07 historical record of how the testroom was built;
@@ -158,7 +175,7 @@ The scripts assume the usual `openmt2` workspace layout rooted at
 ```
 $ROOT/src/{client,neoeter-gl,neoeter-vk,neoeter-gles,neoeter-python}
 $ROOT/projects/e06-testroom        # this repository
-$ROOT/test-results/e06-golden      # the 16 PNGs from goldens/ (nine E06 + four E07 3C + three native opt-in)
+$ROOT/test-results/e06-golden      # the 22 PNGs from goldens/ (13 default: nine E06 + four E07 3C; 9 opt-in: three native + six fixtures)
 $ROOT/builds/{client-dotnet-scripting,client-vk,client-gles,devkit-dist/runtime}
 ```
 
@@ -167,7 +184,7 @@ ROOT="$HOME/openmt2"
 mkdir -p "$ROOT"/{src,projects,test-results/e06-golden,builds/devkit-dist/runtime}
 git clone https://github.com/Okazakee/openmt2-testroom.git "$ROOT/projects/e06-testroom"
 cp "$ROOT"/projects/e06-testroom/goldens/*.png "$ROOT/test-results/e06-golden/"
-(cd "$ROOT/test-results/e06-golden" && sha256sum -c "$ROOT/projects/e06-testroom/goldens/SHA256SUMS")  # 16/16 OK
+(cd "$ROOT/test-results/e06-golden" && sha256sum -c "$ROOT/projects/e06-testroom/goldens/SHA256SUMS")  # 22/22 OK
 ```
 
 The pack ships two byte-identical index files, `pack/Index` and
@@ -374,8 +391,8 @@ negative controls are part of the default run list and the E06 headless CI
 selection since Stage B2: **13 scenarios per backend (9 E06 + 4 c3) = 39 runs
 across GL/VK/GLES**; E06 stays 9/9 per backend. The four new goldens
 `goldens/c3_move.png`, `goldens/c3_camera.png`, `goldens/c3_anim.png`,
-`goldens/c3_interactive.png` are promoted (new files only; `goldens/` = 9 + 4,
-`sha256sum -c` 13/13 OK) from the canonical GL candidates (`contact`, `orbit`,
+`goldens/c3_interactive.png` are promoted (new files only; at that step
+`goldens/` = 9 + 4, `sha256sum -c` 13/13 OK; the inventory is 22 since P3-2b) from the canonical GL candidates (`contact`, `orbit`,
 `move_mid2`, `orbit`) after VK and GLES matched at 100.000 % with 0 pixels over
 tolerance (0/1 LSB channel deltas; the deterministic traces are byte-identical
 across backends). `accept` is never run in CI.
