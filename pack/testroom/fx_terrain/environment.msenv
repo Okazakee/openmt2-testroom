@@ -1,0 +1,10 @@
+ScriptType	Environment
+Reserved	0
+group Fog
+{
+	Enable	0
+	IsDensity	0
+	NearDistance	20000.0
+	FarDistance	24000.0
+	Color	0.5 0.5 0.5
+}

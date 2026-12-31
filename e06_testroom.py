@@ -60,7 +60,7 @@ SCENARIOS = ["clear", "ui_2d", "ui_3d", "camera", "texture", "text", "model", "a
 # tools/make_multimaterial_gr2.py, tools/make_cutout_actor.py and
 # tools/make_lighting_gr2.py.
 FIXTURE_SCENARIOS = ["fx_multimaterial", "fx_alpha_test", "fx_alpha_blend",
-                     "fx_lighting"]
+                     "fx_lighting", "fx_terrain"]
 # Per-scenario expectations checked on the captured frame.  A scenario has to
 # satisfy its own assertions before its output can become a golden: a blank
 # frame or a missing shape must fail, not merely differ from a picture.
@@ -148,6 +148,17 @@ EXPECTATIONS = {
                                 (662, 300, (40, 60, 200))],
                     "regions": {"lit_quad": (120, 300, 300, 180),
                                 "unlit_quad": (600, 300, 300, 180)}},
+    # fx_terrain: the synthetic outdoor map tile through app.RenderGame ->
+    # CMapOutdoorRender::RenderTerrain (HTP splat pass): two generated flat
+    # textures selected per terrain patch by the splat map.  The engine
+    # applies its distance fog here, so the sampled ground values are the
+    # fogged output; the two materials stay far apart (52,118,73) vs
+    # (129,95,58) and the region checks cover both halves of the tile.
+    "fx_terrain": {"min_colors": 200,
+                   "samples": [(600, 600, (52, 118, 73)),
+                               (860, 600, (129, 95, 58))],
+                   "regions": {"ground": (530, 400, 170, 300),
+                               "rock": (780, 400, 200, 300)}},
 }
 
 

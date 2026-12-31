@@ -1,0 +1,4 @@
+TextureSet	TestroomTerrainSet
+TextureCount	2
+Texture001	"pack/testroom/fx_terrain_ground.tga"	1.0	1.0	0.0	0.0	0	0	255
+Texture002	"pack/testroom/fx_terrain_rock.tga"	1.0	1.0	0.0	0.0	0	0	255

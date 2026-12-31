@@ -136,6 +136,9 @@ def _walk(root):
         top = os.path.join(root, base)
         for dirpath, _dirnames, filenames in os.walk(top):
             for name in filenames:
+                # the P3-2b terrain fixture shares textureset/ (own generator)
+                if name == "fx_terrain_texset.txt":
+                    continue
                 out.append(os.path.relpath(os.path.join(dirpath, name), root))
     return out
 

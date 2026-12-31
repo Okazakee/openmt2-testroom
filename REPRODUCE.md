@@ -6,11 +6,13 @@ selftests (`selftest`, `selftest-c3`), the headless CI scripts, the interactive
 3C launcher (`run_testroom_3c.sh`, `--native`, `--replay`, `--ticks`) and the
 sixteen golden PNGs (nine E06 + four E07 3C + three native opt-in), plus the
 four P3-2a fixture goldens (`fx_multimaterial`, `fx_alpha_test`,
-`fx_alpha_blend`, `fx_lighting`; 20 goldens total). The
+`fx_alpha_blend`, `fx_lighting`), the P3-2b terrain fixture golden
+(`fx_terrain`; 21 goldens total). The
 consolidated default suite is 13 scenarios (9 E06 + 4 E07 3C) per backend =
 39 runs across GL/VK/GLES, driven by the automated driver and the headless CI
 path; the three native scenarios (`c3_native_move`, `c3_native_map`,
-`c3_native_map_open`) and the four P3-2a fixture scenarios are opt-in and run
+`c3_native_map_open`) and the five fixture scenarios (`fx_multimaterial`, `fx_alpha_test`,
+`fx_alpha_blend`, `fx_lighting`, `fx_terrain`) are opt-in and run
 only when named explicitly. The
 client and engine changes it exercises are published as branches on the
 Okazakee forks of the OpenMT2 repositories (no pull requests opened, upstream
@@ -520,7 +522,7 @@ wrapper defaults are still the E06 ones (`SCENARIOS` of
 `test-results/e06-golden` with the nine E06 PNGs), and the canonical E06
 binaries have no `grpThing.GetPosition/GetRotation`, so the 13-scenario
 selection **requires** the overrides below: `E06_BUILD` (an E07 build),
-`E06_RUN_DIR` and `E06_GOLDEN_DIR=<harness>/goldens` (all 20 goldens;
+`E06_RUN_DIR` and `E06_GOLDEN_DIR=<harness>/goldens` (all 21 goldens;
 the default selection uses 13 of them).
 Without `E06_GOLDEN_DIR` the run aborts in preflight with
 `no golden for 'c3_move'`; without `E06_BUILD` the c3 scenarios fail the

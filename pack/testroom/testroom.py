@@ -406,10 +406,53 @@ def scenario_fx_lighting():
     if FX_LIT is None or FX_UNLIT is None:
         return 0
     return run_panel(draw_fx_lighting)
+# fx_terrain (P3-2b): the synthetic outdoor map tile rendered by the client's
+# own terrain renderer, driven from a panel callback:
+#   app.RenderGame -> CPythonBackground::Render -> CMapOutdoor::Render ->
+#   CMapOutdoorRender::RenderTerrain -> __RenderTerrain_RenderHardwareTransformPatch
+#   -> __HardwareTransformPatch_RenderPatchSplat (per-patch splat pass).
+# The fixture map pack/testroom/fx_terrain (tools/make_terrain_fixture.py)
+# selects texture 1 (ground) on the west eight patch columns and texture 2
+# (rock) on the rest, both flat-colour generated TGAs, so one frame shows two
+# distinct terrain materials.  The camera keeps the world origin inside the
+# view frustum because the terrain quadtree nodes carry zero bounding spheres
+# (MapOutdoorQuadtree.cpp AllocQuadTreeNode), so every node passes the cull
+# check and all patches are drawn (documented client gap, no client edit).
+FX_TERRAIN = {"map": "pack/testroom/fx_terrain", "splat": None}
+
+
+def draw_fx_terrain():
+    import background
+    grp.SetInterfaceRenderState()
+    grp.SetDiffuseColor(0.10, 0.10, 0.15, 1.0)
+    grp.RenderBar(-1, -1, 1026, 770)
+    grp.ClearDepthBuffer()
+    app.RenderGame()
+    splat = background.GetRenderedSplatNum()
+    FX_TERRAIN["splat"] = splat
+    textures = splat[3].split()
+    if splat[0] < 1 or splat[1] < 2:
+        raise RuntimeError("fx_terrain: terrain splat pass drew %r" % (splat,))
+    if "1" not in textures or "2" not in textures:
+        raise RuntimeError("fx_terrain: both materials must render, got %r" % (splat,))
+
+
+def scenario_fx_terrain():
+    import background
+    background.Initialize()
+    background.LoadMap(FX_TERRAIN["map"], 0.0, 0.0, 0.0)
+    app.SetCenterPosition(0.0, 0.0, 0.0)
+    app.SetCameraMaxDistance(20000.0)
+    app.SetCamera(12000.0, 45.0, 0.0, 0.0)
+    for _i in range(3):
+        background.Update(0.0, 0.0, 0.0)
+    return run_panel(draw_fx_terrain)
+    return run_panel(draw_fx_terrain)
 
 
 SCENARIOS = {
     "clear": scenario_clear,
+    "fx_terrain": scenario_fx_terrain,
     "texture": scenario_texture,
     "text": scenario_text,
     "ui_2d": scenario_ui_2d,
