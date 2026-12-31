@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# E07 P4 — pinned headless CI image (derived locally from the devkit base;
+# Pinned headless CI image (derived locally from the devkit base;
 # never pushed to any registry).
 #
 # Recipe inputs (all pinned; see ci/devkit-headless.lock):

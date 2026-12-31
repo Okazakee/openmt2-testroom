@@ -1,4 +1,4 @@
-# E07 P4 — devkit-headless build lock (single source for the derived image).
+# devkit-headless build lock (single source for the derived image).
 #
 # The image is derived locally from the devkit base; it is never pushed.
 # Recipe identity = sha256(devkit-headless.Dockerfile + this lock); the base
@@ -19,7 +19,7 @@ platform=linux/amd64
 snapshot_date=20261227T000000Z
 
 [packages]
-# headless runtime (E06 M4)
+# headless runtime
 xvfb=2:21.1.7-3+deb12u13
 fontconfig=2.14.1-4
 fonts-noto-core=20201225-1
