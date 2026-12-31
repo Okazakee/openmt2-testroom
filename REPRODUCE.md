@@ -59,7 +59,7 @@ native `c3_native_move c3_native_map c3_native_map_open` GL/VK/GLES with
 `--frozen-clip-negative`, the six fixture scenarios + `text` GL/VK/GLES,
 selftest, pack and golden checksums; goldens unchanged.
 
-Evidence matrix (all three backends, final tuple):
+Evidence matrix — historic S3d tuple (S3d binaries, harness `036cc73`; P3-6 rerun at `e86427d`):
 
 | Run | GL | VK | GLES |
 |---|---|---|---|
@@ -93,6 +93,19 @@ attributes, snapshots unchanged; env probe now fork+exec, VT/FF cases).
 Goldens 16/16 `sha256sum -c` OK and untouched at S3d (the inventory is 22
 after P3-2a + P3-2b); `ci/pack.SHA256SUMS` 47 entries OK (only `testroom.py`
 hash changed at S3d; 75 entries after P3-2b and P3-6).
+
+### Merged-head runs (2026-12-31) — current heads, bench binaries
+Tuple: testroom `bc029d0` (main), client `ab0f680`, neoeter `d7d4db3`; binaries `bench-client-{gl,vk,gles}`
+(digests above). Artifacts `test-results/p3final-{default,native}-{gl,vk,gles}-art`.
+
+| Run | GL | VK | GLES |
+|---|---|---|---|
+| default suite (13 scenarios) + selftest | `testroom_ci: OK label=gl` | OK label=vk | OK label=gles |
+| native `c3_native_move` / `c3_native_map` / `c3_native_map_open`, `--frozen-clip-negative` | 23/23, 28/28, 29/29; sim 99.992/99.994/99.994; goldens matched | same | same |
+
+CTest integration (`E06_TESTROOM_HARNESS=<testroom>`, `E06_TESTROOM_HEADLESS=ON`, run dir outside the harness
+root): `ctest -R e06` -> 2/2 passed (207 s): `e06_testroom_selftest` and `e06_testroom_run` ran (not skipped)
+against `ci/testroom_ci_headless.sh` with `TESTROOM_*` env (client `73a60c9`, option help `d53d35c`).
 
 Rollback (defaults stay legacy), commands:
 
