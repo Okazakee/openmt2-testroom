@@ -4,11 +4,14 @@ This repository is the harness side of the permanent offline testroom: the
 synthetic scenario pack, the golden-image driver, the negative-control
 selftests (`selftest`, `selftest-c3`), the headless CI scripts, the interactive
 3C launcher (`run_testroom_3c.sh`, `--native`, `--replay`, `--ticks`) and the
-sixteen golden PNGs (nine E06 + four E07 3C + three native opt-in). The
+sixteen golden PNGs (nine E06 + four E07 3C + three native opt-in), plus the
+four P3-2a fixture goldens (`fx_multimaterial`, `fx_alpha_test`,
+`fx_alpha_blend`, `fx_lighting`; 20 goldens total). The
 consolidated default suite is 13 scenarios (9 E06 + 4 E07 3C) per backend =
 39 runs across GL/VK/GLES, driven by the automated driver and the headless CI
 path; the three native scenarios (`c3_native_move`, `c3_native_map`,
-`c3_native_map_open`) are opt-in and run only when named explicitly. The
+`c3_native_map_open`) and the four P3-2a fixture scenarios are opt-in and run
+only when named explicitly. The
 client and engine changes it exercises are published as branches on the
 Okazakee forks of the OpenMT2 repositories (no pull requests opened, upstream
 untouched).
@@ -492,6 +495,24 @@ The synthetic outdoor map fixtures (`pack/testroom/map`, `map_open`,
 the default 13-scenario selection; run them explicitly with
 `--scenarios "c3_native_move c3_native_map c3_native_map_open"`.
 
+The P3-2a fixture assets (`fx_red.tga`, `fx_cyan.tga`, `fx_cutout.tga`,
+`fx_blend.tga`, `fx_multi.gr2`, `fx_cutout.gr2`, `fx_cutout.msm`, `fx_lit.gr2`,
+`fx_unlit.gr2`) are generated and checked by:
+
+```bash
+python3 tools/make_fixture_textures.py [--check]
+python3 tools/make_multimaterial_gr2.py [--check]
+python3 tools/make_cutout_actor.py [--check]
+python3 tools/make_lighting_gr2.py [--check]
+```
+
+Their four opt-in scenarios (`fx_multimaterial`, `fx_alpha_test`,
+`fx_alpha_blend`, `fx_lighting`) are not in the default 13-scenario selection;
+run them explicitly (`python3 e06_testroom.py run fx_multimaterial ...`). The
+goldens were promoted through the same stage/promote flow (accept stages
+`<run_dir>/golden-candidates`; `promote --approved <manifest sha256>` publishes
+them, manifest sha recorded in the P3-2a report).
+
 The four automated scenarios run in the normal CI selection (13 scenarios per
 backend; driver inside the pinned headless image with a private Xvfb). The
 wrapper defaults are still the E06 ones (`SCENARIOS` of
@@ -499,7 +520,7 @@ wrapper defaults are still the E06 ones (`SCENARIOS` of
 `test-results/e06-golden` with the nine E06 PNGs), and the canonical E06
 binaries have no `grpThing.GetPosition/GetRotation`, so the 13-scenario
 selection **requires** the overrides below: `E06_BUILD` (an E07 build),
-`E06_RUN_DIR` and `E06_GOLDEN_DIR=<harness>/goldens` (all 16 goldens;
+`E06_RUN_DIR` and `E06_GOLDEN_DIR=<harness>/goldens` (all 20 goldens;
 the default selection uses 13 of them).
 Without `E06_GOLDEN_DIR` the run aborts in preflight with
 `no golden for 'c3_move'`; without `E06_BUILD` the c3 scenarios fail the
@@ -582,14 +603,16 @@ red (exit 3, golden not matched). Selected with `--frozen-clip-negative` on
 `ci/e06_ci.sh` / `ci/e06_ci_headless.sh` (mandatory with native scenarios) or
 directly with `e06_testroom.py frozen-clip-negative c3_native_move`.
 
-Accept scope (N-07): `accept` is legacy-only or native-only; duplicate
-scenario names in one invocation are refused (exit 2); a native accept
-requires the wall pair `c3_native_map` + `c3_native_map_open` (single-map
-accept refused, exit 2). Native `accept` is STAGE-ONLY: the validated
-candidates and a `manifest.json` (sha256/size of each staged PNG, unique
-scenario keys, full pair) are written under `<run_dir>/golden-candidates/`
-and the golden directory is not touched. Promotion is explicit from the
-reviewed manifest: `python3 e06_testroom.py promote <manifest.json>
+Accept scope (N-07): `accept` is legacy-only, fixture-only or native-only;
+duplicate scenario names in one invocation are refused (exit 2); a native
+accept requires the wall pair `c3_native_map` + `c3_native_map_open`
+(single-map accept refused, exit 2). Native `accept` is STAGE-ONLY: the
+validated candidates and a `manifest.json` (sha256/size of each staged PNG,
+unique scenario keys, full pair) are written under
+`<run_dir>/golden-candidates/` and the golden directory is not touched. The
+P3-2a fixture accept is STAGE-ONLY with the same manifest/promotion contract
+and no wall pair (`schema e06-fixture-golden-stage-1`). Promotion is explicit
+from the reviewed manifest: `python3 e06_testroom.py promote <manifest.json>
 --approved <manifest sha256>`. It refuses a digest mismatch, duplicate keys,
 a missing pair, staged bytes that changed since staging and non-PNG/wrong
 size candidates (all verified by re-reading and decoding the STAGED bytes),

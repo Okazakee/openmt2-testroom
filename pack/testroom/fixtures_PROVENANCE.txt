@@ -1,0 +1,50 @@
+P3-2a minimal usable fixtures, part 1 (multi-material mesh, alpha-test cutout,
+alpha-blend surface, lighting).
+
+All assets listed here are original, procedurally generated synthetic content
+written byte-for-byte by the generators under tools/ (Python standard library
+only, no randomness, no clock).  No game asset, client pack, extracted data or
+third-party content is used.  Every generator supports --check (byte-for-byte
+comparison against the committed output).  Checksums are in ci/pack.SHA256SUMS.
+
+Textures (tools/make_fixture_textures.py):
+  fx_red.tga     64x64 32-bit TGA, solid (200,40,40,255)  - multi-material A
+  fx_cyan.tga    64x64 32-bit TGA, solid (40,180,220,255) - multi-material B
+  fx_cutout.tga  64x64 32-bit TGA, RGB (255,80,80) everywhere, binary alpha:
+                 255 inside texels x,y in [16,48), 0 outside.  The RGB is the
+                 same on both sides of the mask so a renderer that ignores
+                 alpha test shows the full red quad (diagnostic).
+  fx_blend.tga   64x64 32-bit TGA, solid (240,180,60,128) - alpha 128 blend
+
+Geometry (GR2, raw single section, same hand-rolled layout as
+tools/make_synthetic_gr2.py / tools/make_actor_gr2.py):
+
+  fx_multi.gr2 (tools/make_multimaterial_gr2.py)
+    Purpose: multi-material mesh.  One mesh, TWO material bindings and TWO
+    triangle groups: fxMatRed (fx_red.tga) and fxMatCyan (fx_cyan.tga).  The
+    engine binds every mesh material and maps each triangle group to its
+    MaterialIndex (CGrannyMesh::LoadMaterials / LoadTriGroupNodeList, neoeter
+    src/model/grn/Mesh.cpp) and draws each group with its own material.  Two
+    double-sided quads (x [-320,-60] and [60,320], y [-120,120], z 0).
+    Scenario: fx_multimaterial.
+
+  fx_cutout.gr2 + fx_cutout.msm (tools/make_cutout_actor.py)
+    Purpose: alpha-tested cutout surface.  Actor-compatible 2-bone model
+    (actor_skel: Bip01, Bip01_body), one rigid PNT332 double-sided quad
+    (x,z in [-90,90]), material BlendCutout with two maps (Diffuse Color and
+    Opacity, both fx_cutout.tga).  The material name prefix "Blend" with
+    MapCount 2 is the engine's own classification for TYPE_BLEND_PNT
+    (CGrannyMaterial::CreateFromGrannyMaterialPointer, neoeter
+    src/model/grn/Material.cpp), so CActorInstanceRender draws it in the
+    actor opacity pass with the real alpha-test state: ALPHATESTENABLE TRUE,
+    ALPHAREF 0, ALPHAFUNC D3DCMP_GREATER (client
+    src/game/ActorInstanceRender.cpp BeginOpacityRender).  fx_cutout.msm is
+    the two-line RaceData script pointing at fx_cutout.gr2.  Binary alpha
+    0/255 keeps the cutout away from the alpha_ref_equal boundary.
+    Scenario: fx_alpha_test.
+
+  fx_lit.gr2, fx_unlit.gr2 (tools/make_lighting_gr2.py)
+    Purpose: lighting fixture.  The same rigid tile.tga quad as model.gr2,
+    placed at x = -210 (lit) and x = +210 (unlit) so one frame shows both.
+    Scenario: fx_lighting (lit = SetGameRenderState + SetOmniLight, unlit =
+    interface render state with LIGHTING FALSE).

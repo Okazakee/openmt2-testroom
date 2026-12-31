@@ -25,6 +25,10 @@ commits and the reproduction procedure are in `REPRODUCE.md`.
 | `pack/Index`, `pack/Index.dev` | pack index, two byte-identical copies of `testroom<TAB>FOLDER` (see "Pack index files") |
 | `pack/testroom/manifest`, `pack/testroom/testroom.py` | the testroom pack: entry script with the scenarios (`OPENMT2_TESTROOM_SCENARIO`) |
 | `pack/testroom/tile.tga` | synthetic 64x64 checker texture |
+| `pack/testroom/fx_red.tga`, `fx_cyan.tga`, `fx_cutout.tga`, `fx_blend.tga` | P3-2a fixture textures (generated 64x64 32-bit TGA: two solid colours for the multi-material mesh, a binary-alpha cutout mask with identical RGB inside/outside, and a half-transparent alpha 128 blend) |
+| `pack/testroom/fx_multi.gr2` | P3-2a multi-material mesh: one GR2 mesh with two material bindings and two triangle groups (`fxMatRed` -> `fx_red.tga`, `fxMatCyan` -> `fx_cyan.tga`) |
+| `pack/testroom/fx_cutout.gr2`, `fx_cutout.msm` | P3-2a alpha-test actor: 2-bone actor-compatible cutout quad, material `BlendCutout` with two maps so the engine classifies it `TYPE_BLEND_PNT` and draws it through the actor opacity pass (real alpha-test state) |
+| `pack/testroom/fx_lit.gr2`, `fx_unlit.gr2` | P3-2a lighting fixture: the same `tile.tga` quad at x = -210 / +210 for the lit vs unlit comparison |
 | `pack/testroom/model.gr2`, `pack/testroom/anim_quad.gr2` | synthetic GR2 assets: static quad, animated quad (2-bone skeleton, position track) |
 | `pack/testroom/e07_actor.gr2`, `e07_actor_idle.gr2`, `e07_actor_move.gr2` | E07 3C actor: base model + two single-clip animations (keys 0 idle, 1 move), 2-bone skeleton, upright quad |
 | `pack/testroom/sequences/e07_smoke.json` | E07 replay hook smoke sequence |
@@ -32,11 +36,12 @@ commits and the reproduction procedure are in `REPRODUCE.md`.
 | `pack/testroom/sequences/c3_native_map.json`, `c3_native_map_open.json` | R10 step 2 native map witnesses: same input schedule, wall on (`map`) and wall off (`map_open`) |
 | `pack/testroom/map`, `pack/testroom/map_open` | generated one-tile outdoor maps (tile `000000`: `height.raw`, `attr.atr`, `tile.raw`, `water.wtr`, `shadowmap.raw`, `AreaProperty.txt`, `AreaData.txt`, `AreaAmbienceData.txt`, `environment.msenv`, `regen.txt`; plus `MapProperty.txt`, `Setting.txt`); `map_open` has the `ATTRIBUTE_BLOCK` strip removed |
 | `pack/testroom/textureset/testroom_texset.txt`, `pack/testroom/map_PROVENANCE.txt` | texture set referenced by `Setting.txt` (reuses `tile.tga`) and the fixture provenance note |
-| `tools/make_synthetic_gr2.py`, `tools/make_animated_gr2.py`, `tools/make_actor_gr2.py`, `tools/make_map_tile.py` | their generators (`--check` verifies the committed assets) |
+| `tools/make_synthetic_gr2.py`, `tools/make_animated_gr2.py`, `tools/make_actor_gr2.py`, `tools/make_map_tile.py`, `tools/make_fixture_textures.py`, `tools/make_multimaterial_gr2.py`, `tools/make_cutout_actor.py`, `tools/make_lighting_gr2.py` | their generators (`--check` verifies the committed assets) |
+| `pack/testroom/fixtures_PROVENANCE.txt` | P3-2a fixture provenance note (original generated content, per-fixture purpose and generator) |
 | `e06_testroom.py` | the driver: `run` / `accept` / `selftest`, plus the four `c3_*` scenarios and `selftest-c3`; since Stage B2 the default `run` list is the 9 E06 + 4 c3 scenarios |
 | `run_testroom.sh` | thin wrapper: `run_testroom.sh run [scenario…]` |
 | `run_testroom_3c.sh` | E07 3C scene launcher: legacy interactive mode on the desktop (default), `--native` for the native 3C live scene, or `--replay <sequence>` |
-| `goldens/<scenario>.png`, `goldens/SHA256SUMS` | the 16 accepted golden frames: the 9 E06 frames, the 4 E07 3C goldens (`c3_move`, `c3_camera`, `c3_anim`, `c3_interactive`) and the 3 native opt-in goldens (`c3_native_move`, `c3_native_map`, `c3_native_map_open`; 1024x768 RGB), captured from the synthetic scenes. The default run selection is still the 13 non-native scenarios; the three native goldens are compared only when those scenarios are named explicitly |
+| `goldens/<scenario>.png`, `goldens/SHA256SUMS` | the 20 accepted golden frames: the 9 E06 frames, the 4 E07 3C goldens (`c3_move`, `c3_camera`, `c3_anim`, `c3_interactive`), the 3 native opt-in goldens (`c3_native_move`, `c3_native_map`, `c3_native_map_open`) and the 4 P3-2a fixture goldens (`fx_multimaterial`, `fx_alpha_test`, `fx_alpha_blend`, `fx_lighting`; 1024x768 RGB), captured from the synthetic scenes. The default run selection is still the 13 non-native scenarios; the three native goldens and the four fixture goldens are compared only when those scenarios are named explicitly |
 | `ci/` | session and headless CI scripts plus the derived devkit Dockerfile |
 | `REPRODUCE.md` | tested revisions, build and run procedure on a fresh machine |
 
@@ -80,10 +85,32 @@ python3 e06_testroom.py selftest-c3             # E07 3C negative controls
 
 The default `run` list is the 9 E06 scenarios followed by the 4 E07 3C
 scenarios (`c3_move`, `c3_camera`, `c3_anim`, `c3_interactive`), 13 scenarios
-per backend = 39 runs across GL/VK/GLES. `accept` is never invoked by the CI
-scripts. Legacy `accept` writes a golden only after every assertion passes;
-native `accept` is stage-only and `promote --approved` is the only writer of
-native goldens (see "Accept scope").
+per backend = 39 runs across GL/VK/GLES. Opt-in scenarios are never in the
+default list: the three native 3C witnesses (`c3_native_move`, `c3_native_map`,
+`c3_native_map_open`) and the four P3-2a fixtures (`fx_multimaterial`,
+`fx_alpha_test`, `fx_alpha_blend`, `fx_lighting`) run only when named
+explicitly (`python3 e06_testroom.py run fx_multimaterial ...`). `accept` is
+never invoked by the CI scripts. Legacy `accept` writes a golden only after
+every assertion passes; native and P3-2a fixture `accept` are stage-only
+(candidates + verified manifest under `<run_dir>/golden-candidates`) and
+`promote --approved` is the only writer of those goldens (see "Accept scope").
+
+P3-2a fixtures (each has a deterministic generator under `tools/`, a
+provenance note in `pack/testroom/fixtures_PROVENANCE.txt`, a checksum in
+`ci/pack.SHA256SUMS`, one opt-in scenario with exact pixel assertions and a
+golden per backend):
+
+| Fixture | Scenario | Assertions | Engine path |
+|---|---|---|---|
+| multi-material mesh `fx_multi.gr2` | `fx_multimaterial` | red-material sample `(112,22,22)` and cyan-material sample `(26,117,143)` both visible | one GR2 mesh, two material bindings / two triangle groups (`CGrannyMesh::LoadMaterials`, `LoadTriGroupNodeList`), `grpThing` lit pass |
+| alpha-test cutout `fx_cutout.gr2` + `.msm` + `fx_cutout.tga` | `fx_alpha_test` | inside-shape pixel `(91,29,29)` opaque, outside-shape pixels = background `(25,25,38)` | actor opacity pass with real `ALPHATESTENABLE TRUE`, `ALPHAREF 0`, `D3DCMP_GREATER` (`CActorInstanceRender::BeginOpacityRender`); binary alpha 0/255 avoids the `alpha_ref_equal` boundary |
+| alpha-blend TGA `fx_blend.tga` | `fx_alpha_blend` | background `(64,128,192)` and blended `(152,154,126)` (alpha 128 mix) | interface pass `ALPHABLENDENABLE TRUE`, `SRCALPHA`/`INVSRCALPHA` (`grpImage.Render`) |
+| lighting pair `fx_lit.gr2`, `fx_unlit.gr2` | `fx_lighting` | lit quad `(91,18,18)`/`(16,24,79)` vs unlit exact texture `(200,40,40)`/`(40,60,200)` | `SetGameRenderState` + `SetOmniLight` vs `SetInterfaceRenderState` (`LIGHTING FALSE`) |
+
+Shadow maps: the client's shadow pass (`CMapOutdoorRender::
+CreateCharacterShadowTexture` needs an R5G6B5 render target and the map
+shadow assets) is not available to the testroom pack; no shadow fixture is
+claimed here (P3-2a report documents the gap).
 
 Environment knobs:
 
@@ -155,14 +182,16 @@ outside it). The golden-similarity tolerance (`TOLERANCE = 2`, min similarity
 writes a golden only after every gate passed — process exit 0, no timeout, no
 script errors, no script callback failures, the pixel assertions and a
 captured frame; otherwise it refuses (`golden: "refused: ..."`) and leaves the
-existing golden bytes untouched (the native path only stages and never writes a
-golden, see "Accept scope"). `selftest` exercises that refusal three ways (valid
+existing golden bytes untouched (the native and P3-2a fixture paths only stage
+and never write a golden, see "Accept scope"). `selftest` exercises that
+refusal three ways (valid
 PNG + callback failure, failed assertions, timeout; golden hash compared
 before/after) on a scratch golden directory under the run dir.
 
 `EXPECTATIONS` is validated strictly before anything runs (`validate_expectations`,
 also covered by `selftest`): only `min_colors`, `max_colors`, `samples` and
-`regions` are allowed, every scenario in `SCENARIOS` needs an entry, no entry
+`regions` are allowed, every scenario in `SCENARIOS` + `FIXTURE_SCENARIOS`
+needs an entry, no entry
 may name an unknown scenario, and samples/regions must be integers inside the
 pinned 1024x768 frame. An unknown or malformed declaration, or an unknown
 scenario name on the command line, fails with exit 2 and a clear message
@@ -177,6 +206,12 @@ Stage B2 status: the four `c3_*` goldens are promoted (`goldens/c3_move.png`,
 part of the default run list and the headless CI selection (13 scenarios per
 backend, 39 runs), and the only remaining closure item is the manual desktop
 evidence listed under "Host requirements and offline limits".
+
+P3-2a (2026-12-31) adds four opt-in fixture goldens (`fx_multimaterial`,
+`fx_alpha_test`, `fx_alpha_blend`, `fx_lighting`) promoted through the same
+stage/promote flow: `goldens/` now holds 20 PNGs (`sha256sum -c` 20/20); the
+default selection stays the 13 non-native scenarios and the fixture scenarios
+run only when named explicitly.
 
 The same pack entry `pack/testroom/testroom.py` also carries the E07 3C
 (Character, Control, Camera) scene. Nothing of the E06 scenarios changes: with
@@ -555,11 +590,12 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   `E06_GOLDEN_DIR` it compares against `test-results/e06-golden`, and without
   `E06_BUILD` it uses the legacy `builds/client-*` binary (no native
   bindings, no readbacks). The tested tuple is pinned in `REPRODUCE.md`.
-- Accept scope (N-07): `accept` is legacy-only or native-only, never a mixed
+- Accept scope (N-07): `accept` is legacy-only, fixture-only or native-only,
+  never a mixed
   set; duplicate scenario names in one invocation are refused (exit 2); any
   native accept requires the full wall pair `c3_native_map` +
-  `c3_native_map_open` (single-map refused, exit 2 before any run). A native
-  `accept` is STAGE-ONLY: it runs the scenarios, writes the candidates and a
+  `c3_native_map_open` (single-map refused, exit 2 before any run). Native and
+  P3-2a fixture `accept` are STAGE-ONLY: they run the scenarios, write the candidates and a
   verified `manifest.json` (each candidate re-read by bytes: sha256, size and
   a decoded 1024x768 PNG) under `<run_dir>/golden-candidates/`, and does NOT
   touch the golden directory. Promotion is a separate, explicit step from the
@@ -787,5 +823,6 @@ ctest --test-dir <build> -R '^e06_testroom' --output-on-failure
 - All files in this repository are original work produced for the E06 testroom and the E07 3C scene.
 - `pack/testroom/tile.tga`, `pack/testroom/model.gr2` and `pack/testroom/anim_quad.gr2` are synthetic assets generated by `tools/make_synthetic_gr2.py` and `tools/make_animated_gr2.py` (`--check` verifies the committed bytes). No proprietary game assets, game data, client packs or third-party content are included.
 - `pack/testroom/map`, `pack/testroom/map_open` and `pack/testroom/textureset/testroom_texset.txt` are synthetic, original map fixtures generated by `tools/make_map_tile.py` (`--check` verifies them); no editor output, game pack or extracted data is used (`pack/testroom/map_PROVENANCE.txt`).
-- `goldens/*.png` are the accepted frames rendered by the OpenMT2 client from those synthetic scenes (1024x768 RGB) by `e06_testroom.py accept` (the 9 E06 frames, the 4 E07 3C goldens `c3_move`, `c3_camera`, `c3_anim`, `c3_interactive` promoted in Stage B2 after cross-backend verification, and the native 3C witness goldens `c3_native_move`, `c3_native_map`, `c3_native_map_open`; 16 goldens total); `goldens/SHA256SUMS` lists them.
+- `goldens/*.png` are the accepted frames rendered by the OpenMT2 client from those synthetic scenes (1024x768 RGB) by `e06_testroom.py accept` (the 9 E06 frames, the 4 E07 3C goldens `c3_move`, `c3_camera`, `c3_anim`, `c3_interactive` promoted in Stage B2 after cross-backend verification, the native 3C witness goldens `c3_native_move`, `c3_native_map`, `c3_native_map_open`, and the 4 P3-2a fixture goldens `fx_multimaterial`, `fx_alpha_test`, `fx_alpha_blend`, `fx_lighting` promoted through the same stage/promote flow; 20 goldens total); `goldens/SHA256SUMS` lists them.
+- `pack/testroom/fx_red.tga`, `fx_cyan.tga`, `fx_cutout.tga`, `fx_blend.tga`, `fx_multi.gr2`, `fx_cutout.gr2`, `fx_cutout.msm`, `fx_lit.gr2`, `fx_unlit.gr2` are original synthetic P3-2a fixtures generated by `tools/make_fixture_textures.py`, `tools/make_multimaterial_gr2.py`, `tools/make_cutout_actor.py`, `tools/make_lighting_gr2.py` (`--check` verifies them); no proprietary, third-party or extracted content is used (`pack/testroom/fixtures_PROVENANCE.txt`).
 - The upstream OpenMT2 repositories (and the fork branches) declare no license file; this repository carries no separate license file either.
