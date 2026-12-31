@@ -2,7 +2,7 @@
 
 ## Driver and CI
 
-`testroom_driver.py` runs each scenario in a fresh client process, checks exit status, script errors, callback failures, captures, state assertions, pixel samples and golden similarity. The default list contains 13 scenarios; seven fixture scenarios and three native scenarios are opt-in. The capture size is 1024 × 768. Pixel samples permit one LSB per channel; golden comparison uses two LSB per channel and a minimum 99.5% similarity. Do not loosen a threshold to hide a regression.
+`testroom_driver.py` runs each scenario in a fresh client process, checks exit status, script errors, callback failures, captures, state assertions, pixel samples and golden similarity. The default list contains 13 scenarios, including `text`. The opt-in fixture set is the six `fx_*` scenarios (`fx_multimaterial fx_alpha_test fx_alpha_blend fx_lighting fx_terrain fx_font`); the seven-case fixture command in [REPRODUCE.md](../REPRODUCE.md) (`... fx_font text`) runs those six fixtures plus `text`. Three native scenarios are also opt-in. The capture size is 1024 × 768. Pixel samples permit one LSB per channel; golden comparison uses two LSB per channel and a minimum 99.5% similarity. Do not loosen a threshold to hide a regression.
 
 ```bash
 python3 <harness>/testroom_driver.py run clear ui_2d
