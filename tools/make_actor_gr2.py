@@ -13,10 +13,10 @@ the pack texture ``tile.tga`` (the E06 synthetic checker, referenced by name).
 Three files, all with the same 2-bone skeleton and the same mesh, so the two
 clips are compatible with the base model handle:
 
-* ``e07_actor.gr2``       model + skeleton + mesh, no animation (rest pose).
-* ``e07_actor_idle.gr2``  the same plus animation ``actor_idle``:
+* ``actor.gr2``       model + skeleton + mesh, no animation (rest pose).
+* ``actor_idle.gr2``  the same plus animation ``actor_idle``:
   Duration 1.2 s, one linear position curve on Bip01_body (0,0,0) -> (0,0,16).
-* ``e07_actor_move.gr2``  the same plus animation ``actor_move``:
+* ``actor_move.gr2``  the same plus animation ``actor_move``:
   Duration 0.8 s, one linear position curve on Bip01_body (-42,0,0) -> (42,0,0).
 
 Skeleton ``actor_skel``: bone 0 ``Bip01`` (root, parent -1), bone 1
@@ -374,9 +374,9 @@ def build_gr2(clip=None):
 def outputs():
     """File name -> clip key (None = base model, no animation)."""
     return {
-        "e07_actor.gr2": None,
-        "e07_actor_idle.gr2": "idle",
-        "e07_actor_move.gr2": "move",
+        "actor.gr2": None,
+        "actor_idle.gr2": "idle",
+        "actor_move.gr2": "move",
     }
 
 

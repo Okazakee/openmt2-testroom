@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""E06 artifact refresh: collect run frames + result.json, build a contact sheet.
+"""Testroom artifact refresh: collect run frames + result.json, build a contact sheet.
 
-    e06_artifacts.py <label> <run_dir> <evidencedir> <screenshots_dir>
+    testroom_artifacts.py <label> <run_dir> <evidencedir> <screenshots_dir>
 
 Copies <run_dir>/frames/*.png and <run_dir>/result.json into <evidencedir>
 and <screenshots_dir>/<label>/ (only the PNGs), then writes

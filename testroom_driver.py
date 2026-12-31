@@ -6,8 +6,8 @@ one scenario per process, each in its own process group with a bounded
 timeout.  Captures the rendered frame, converts it to PNG and compares it
 against the stored golden.
 
-    e06_testroom.py run    [scenario ...]   run + compare (default: all)
-    e06_testroom.py accept [scenario ...]   (re)write the goldens
+    testroom_driver.py run    [scenario ...]   run + compare (default: all)
+    testroom_driver.py accept [scenario ...]   (re)write the goldens
 
 Results: <run_dir>/result.json  --  frames: <run_dir>/frames/<name>.png
 """
@@ -24,25 +24,50 @@ import time
 from pathlib import Path
 
 ROOT = Path(os.environ.get("OPENMT2_ROOT") or (Path.home() / "openmt2"))
+
+
+def env_knob(name, legacy, default=None):
+    """Read a driver environment knob, preferring the descriptive name.
+
+    TESTROOM_* is the current name; the historical E06_* variable is accepted
+    as a deprecated fallback with a one-line warning on stderr.
+    """
+    value = os.environ.get(name)
+    if value is not None:
+        return value
+    value = os.environ.get(legacy)
+    if value is not None:
+        sys.stderr.write("testroom_driver: %s is a deprecated alias of %s\n"
+                         % (legacy, name))
+        return value
+    return default
+
+
 # Default run dir: unique per invocation (UTC timestamp + pid), so two
 # concurrent or consecutive default invocations never share a run directory.
-# An explicit E06_RUN_DIR keeps overriding it exactly as before.
+# An explicit TESTROOM_RUN_DIR (or the deprecated E06_RUN_DIR) keeps
+# overriding it exactly as before.
 _STAMP = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
 _DEFAULT_RUN_DIR = ROOT / "test-results" / ("e06-run-%s-%d" % (_STAMP, os.getpid()))
-RUN_DIR = Path(os.environ.get("E06_RUN_DIR", _DEFAULT_RUN_DIR))
-GOLDEN_DIR = Path(os.environ.get("E06_GOLDEN_DIR", ROOT / "test-results" / "e06-golden"))
-BUILD = Path(os.environ.get("E06_BUILD", ROOT / "builds" / "client-dotnet-scripting" / "openmt2"))
+RUN_DIR = Path(env_knob("TESTROOM_RUN_DIR", "E06_RUN_DIR", str(_DEFAULT_RUN_DIR)))
+GOLDEN_DIR = Path(env_knob("TESTROOM_GOLDEN_DIR", "E06_GOLDEN_DIR",
+                           str(ROOT / "test-results" / "e06-golden")))
+BUILD = Path(env_knob("TESTROOM_BUILD", "E06_BUILD",
+                      str(ROOT / "builds" / "client-dotnet-scripting" / "openmt2")))
 # The embedded stdlib default stays the stable test-results/e06-run/lib_real
-# unless E06_STDLIB or an explicit E06_RUN_DIR points elsewhere (behaviour
-# unchanged from before the unique default run dir).
-_STDLIB_BASE = RUN_DIR if "E06_RUN_DIR" in os.environ else ROOT / "test-results" / "e06-run"
-LIB_REAL = Path(os.environ.get("E06_STDLIB", _STDLIB_BASE / "lib_real"))
+# unless TESTROOM_STDLIB (or legacy E06_STDLIB) or an explicit run dir points
+# elsewhere (behaviour unchanged from before the unique default run dir).
+_RUN_DIR_EXPLICIT = ("TESTROOM_RUN_DIR" in os.environ) or ("E06_RUN_DIR" in os.environ)
+_STDLIB_BASE = RUN_DIR if _RUN_DIR_EXPLICIT else ROOT / "test-results" / "e06-run"
+LIB_REAL = Path(env_knob("TESTROOM_STDLIB", "E06_STDLIB", str(_STDLIB_BASE / "lib_real")))
 # the selected harness is the pack source; runtime libs follow OPENMT2_ROOT
-# unless E06_RUNTIME overrides
-HARNESS = Path(os.environ.get("E06_HARNESS") or (ROOT / "projects" / "e06-testroom"))
-RUNTIME = Path(os.environ.get("E06_RUNTIME") or (ROOT / "builds" / "devkit-dist" / "runtime"))
+# unless TESTROOM_RUNTIME (or legacy E06_RUNTIME) overrides
+HARNESS = Path(env_knob("TESTROOM_HARNESS", "E06_HARNESS", "")
+               or (ROOT / "projects" / "e06-testroom"))
+RUNTIME = Path(env_knob("TESTROOM_RUNTIME", "E06_RUNTIME", "")
+               or (ROOT / "builds" / "devkit-dist" / "runtime"))
 PACK = HARNESS / "pack"
-TIMEOUT = float(os.environ.get("E06_TIMEOUT", "60"))
+TIMEOUT = float(env_knob("TESTROOM_TIMEOUT", "E06_TIMEOUT", "60"))
 TOLERANCE = 2            # per-channel difference that still counts as equal
 MIN_SIMILARITY = 99.5    # percent of pixels that must match the golden
 # Exact pixel samples (EXPECTATIONS[...]["samples"]) allow this many LSB per
@@ -290,12 +315,12 @@ def prepare():
     (RUN_DIR / "logs").mkdir(exist_ok=True)
     problem = validate_run_dir()
     if problem:
-        sys.exit("e06_testroom: %s" % problem)
+        sys.exit("testroom_driver: %s" % problem)
     # the client creates <run_dir>/captures itself; the driver only makes sure
     # it is a real directory before a run starts
     (RUN_DIR / CAPTURE_DIR).mkdir(exist_ok=True)
     if not LIB_REAL.exists():
-        sys.exit("missing CPython 2.7 stdlib at %s (E06_STDLIB)" % LIB_REAL)
+        sys.exit("missing CPython 2.7 stdlib at %s (TESTROOM_STDLIB)" % LIB_REAL)
     for name, target in (("openmt2", BUILD), ("pack", PACK), ("runtime", RUNTIME)):
         link = RUN_DIR / name
         if link.is_symlink() or link.exists():
@@ -373,6 +398,8 @@ CHILD_ENV_CONTROLS = (
     "OPENMT2_TESTROOM_FIXED_STEP", "OPENMT2_TESTROOM_MUTATE",
     "OPENMT2_TESTROOM_BREAK", "OPENMT2_TESTROOM_RENDER_FAULT",
     "OPENMT2_TESTROOM_SCENARIO", "OPENMT2_TESTROOM_SHOT",
+    "OPENMT2_TESTROOM_MODE",
+    # OPENMT2_E07_MODE is the deprecated alias of OPENMT2_TESTROOM_MODE
     "OPENMT2_E07_MODE", "OPENMT2_E07_SEQUENCE", "OPENMT2_E07_MUTATE",
     "OPENMT2_E07_BREAK", "OPENMT2_E07_TICKS", "OPENMT2_E07_SHOT",
     "OPENMT2_E07_FAIL_AFTER_CREATE",
@@ -409,7 +436,7 @@ def run_scenario(name, accept=False, mutate=False, break_=False, extra_env=None)
     from PIL import Image
     problem = validate_run_dir()
     if problem:
-        print("e06_testroom: %s" % problem, file=sys.stderr)
+        print("testroom_driver: %s" % problem, file=sys.stderr)
         return {"scenario": name, "exit_code": -1, "timed_out": False, "seconds": 0.0,
                 "screenshot": None, "script_errors": [], "callback_failures": [],
                 "assertions": {"ok": False, "problems": [problem], "samples": []},
@@ -1727,7 +1754,7 @@ def run_c3(name, accept=False, candidate=False, mutate=None, break_=False):
         "OPENMT2_TESTROOM": "1",
         "OPENMT2_PYTHON_STDLIB": str(LIB_REAL),
         "OPENMT2_TESTROOM_RUN_DIR": str(RUN_DIR),
-        "OPENMT2_E07_MODE": "replay",
+        "OPENMT2_TESTROOM_MODE": "replay",
         "OPENMT2_E07_SEQUENCE": seq_file.name,
     }
     if mutate:
@@ -1950,7 +1977,7 @@ def run_c3(name, accept=False, candidate=False, mutate=None, break_=False):
 #
 # One real client race instance on the engine's own path (chrmgr/chr/player +
 # CPythonApplication::UpdateGame).  The scene (pack/testroom/testroom.py,
-# OPENMT2_E07_MODE=native) reads its phase schedule from
+# OPENMT2_TESTROOM_MODE=native) reads its phase schedule from
 # pack/testroom/sequences/c3_native_move.json and writes a deterministic
 # trace of engine observables to $RUN_DIR/state/c3_native_move.json.  This
 # runner validates the trace, re-evaluates the movement/stop/turn/camera
@@ -1966,9 +1993,31 @@ NATIVE_SEQUENCE_SCHEMA = "e07-native-replay-1"
 # fresh fixed-step trace must have exactly 1 per tick) and counts carries
 # `renders_unowned` (must be 0).  Schema 1/2/3 stay valid read-only archives:
 # the later fields are optional there.
-NATIVE_TRACE_SCHEMA = "e07-native-trace-4"
-NATIVE_TRACE_SCHEMAS = ("e07-native-trace-1", "e07-native-trace-2",
-                        "e07-native-trace-3", "e07-native-trace-4")
+NATIVE_TRACE_SCHEMA = "testroom-native-trace-4"
+TRACE_SCHEMA_PREFIX = "testroom-native-trace-"
+# the historical trace schema names stay readable through archive-check
+LEGACY_TRACE_SCHEMA_PREFIX = "e07-native-trace-"
+
+
+def trace_schema_version(schema):
+    """Numeric version of a native trace schema name (current or legacy).
+
+    The current prefix is testroom-native-trace-; the historical
+    e07-native-trace- prefix is accepted read-only through archive-check.
+    Returns None for anything else.
+    """
+    if isinstance(schema, str):
+        for prefix in (TRACE_SCHEMA_PREFIX, LEGACY_TRACE_SCHEMA_PREFIX):
+            if schema.startswith(prefix):
+                tail = schema[len(prefix):]
+                if tail in ("1", "2", "3", "4"):
+                    return int(tail)
+    return None
+
+
+NATIVE_TRACE_SCHEMAS = tuple(p + str(v)
+                             for p in (TRACE_SCHEMA_PREFIX, LEGACY_TRACE_SCHEMA_PREFIX)
+                             for v in (1, 2, 3, 4))
 NATIVE_ANIM_SCENE_ASSERTIONS = [
     "motion_identity", "clip_time_advances", "pose_advances",
     "locomotion_with_clip",
@@ -2200,9 +2249,10 @@ def validate_native_trace(doc, name, sequence, seq_sha, archived=False):
     """Schema, identity and the plan-bound replay contract (N-02, B-03).
 
     A FRESH run (archived=False: run/accept) must produce schema
-    `e07-native-trace-3`; schema 1/2 are refused for fresh execution and are
-    only read through the explicit archive path (archived=True), where the
-    later fields stay optional.  Every logged input/capture/dispatch field the
+    `testroom-native-trace-4`; earlier versions and the historical
+    `e07-native-trace-*` names are refused for fresh execution and are read
+    only through the explicit archive path (archived=True), where the later
+    fields stay optional.  Every logged input/capture/dispatch field the
     driver later reasons about is bound here to the committed sequence plan:
     key states and key edges (type-strict: True is not 1), goto dispatches
     (the null goto_dispatch field must be PRESENT on every row) and
@@ -2213,14 +2263,14 @@ def validate_native_trace(doc, name, sequence, seq_sha, archived=False):
     if not isinstance(doc, dict):
         return ["trace is not a JSON object"]
     schema = doc.get("schema")
+    version = trace_schema_version(schema)
     if archived:
         if schema not in NATIVE_TRACE_SCHEMAS:
             problems.append("trace schema %r is not one of %r"
                             % (schema, list(NATIVE_TRACE_SCHEMAS)))
-        strict = schema in ("e07-native-trace-2", "e07-native-trace-3",
-                            "e07-native-trace-4")
-        schema3 = schema in ("e07-native-trace-3", "e07-native-trace-4")
-        schema4 = (schema == "e07-native-trace-4")
+        strict = version in (2, 3, 4)
+        schema3 = version in (3, 4)
+        schema4 = (version == 4)
     else:
         if schema != NATIVE_TRACE_SCHEMA:
             problems.append("fresh native execution requires trace schema %r, got %r "
@@ -2717,9 +2767,8 @@ def native_trace_checks(doc, name, sequence, archived=False):
     add("engine_time_monotonic", {"seconds": ">= 0.5"}, {"elapsed": round(times[-1] - times[0], 4)},
         monotonic and (times[-1] - times[0]) >= 0.5)
 
-    render_required = (not archived) or doc.get("schema") == NATIVE_TRACE_SCHEMA
-    anim_required = (not archived) or doc.get("schema") in (
-        "e07-native-trace-3", "e07-native-trace-4")
+    render_required = (not archived) or trace_schema_version(doc.get("schema")) == 4
+    anim_required = (not archived) or trace_schema_version(doc.get("schema")) in (3, 4)
     if anim_required:
         native_anim_trace_checks(doc, ticks, sequence, add)
     if render_required:
@@ -2946,7 +2995,7 @@ def native_map_trace_checks(doc, name, sequence, archived=False):
                                   "phase": entry.get("phase"),
                                   "dest": entry.get("dest")})
         tick_dispatches = [rec["index"] for rec in ticks if rec.get("goto_dispatch")]
-        strict_trace = (doc.get("schema") == "e07-native-trace-2"
+        strict_trace = (trace_schema_version(doc.get("schema")) == 2
                         or any("goto_dispatch" in rec for rec in ticks))
         dispatch_ok = (got_calls == want_calls and len(want_calls) == 1
                        and (not strict_trace or tick_dispatches == [goto_index]))
@@ -3040,9 +3089,8 @@ def native_map_trace_checks(doc, name, sequence, archived=False):
         {"elapsed": round(times[-1] - times[0], 4)},
         monotonic and (times[-1] - times[0]) >= 2.0)
 
-    render_required = (not archived) or doc.get("schema") == NATIVE_TRACE_SCHEMA
-    anim_required = (not archived) or doc.get("schema") in (
-        "e07-native-trace-3", "e07-native-trace-4")
+    render_required = (not archived) or trace_schema_version(doc.get("schema")) == 4
+    anim_required = (not archived) or trace_schema_version(doc.get("schema")) in (3, 4)
     if anim_required:
         native_anim_trace_checks(doc, ticks, sequence, add)
     if render_required:
@@ -3212,7 +3260,7 @@ def run_native(name, accept=False, candidate=False, mutate=False,
         "OPENMT2_TESTROOM": "1",
         "OPENMT2_PYTHON_STDLIB": str(LIB_REAL),
         "OPENMT2_TESTROOM_RUN_DIR": str(RUN_DIR),
-        "OPENMT2_E07_MODE": "native",
+        "OPENMT2_TESTROOM_MODE": "native",
         "OPENMT2_E07_SEQUENCE": seq_file.name,
         # the native fixed-step contract is scoped to this child only
         "OPENMT2_TESTROOM_FIXED_STEP": "1",
@@ -4004,7 +4052,7 @@ def selftest_native_probe():
     """
     checks = []
     rc, timed_out, text, leaked = spawn_native_probe_child(
-        "native-probe.log", {"OPENMT2_E07_MODE": "native-probe"})
+        "native-probe.log", {"OPENMT2_TESTROOM_MODE": "native-probe"})
     lines = [l for l in text.splitlines() if l.startswith("NATIVE probe ")]
     ok_line = lines[-1] if lines else ""
     want = ("before_deform=(0.0, 0.0, 0.0)", "large_model=None",
@@ -4029,15 +4077,15 @@ def selftest_native_teardown():
     live, probe), and leave no child process behind."""
     checks = []
     cases = [
-        ("replay-after-select", {"OPENMT2_E07_MODE": "native",
+        ("replay-after-select", {"OPENMT2_TESTROOM_MODE": "native",
                                  "OPENMT2_E07_SEQUENCE": "c3_native_move.json",
                                  "OPENMT2_E07_FAIL_AFTER_CREATE": "after_select"}),
-        ("replay-after-create", {"OPENMT2_E07_MODE": "native",
+        ("replay-after-create", {"OPENMT2_TESTROOM_MODE": "native",
                                  "OPENMT2_E07_SEQUENCE": "c3_native_move.json",
                                  "OPENMT2_E07_FAIL_AFTER_CREATE": "after_create"}),
-        ("live-after-select", {"OPENMT2_E07_MODE": "native-interactive",
+        ("live-after-select", {"OPENMT2_TESTROOM_MODE": "native-interactive",
                                "OPENMT2_E07_FAIL_AFTER_CREATE": "after_select"}),
-        ("probe-after-select", {"OPENMT2_E07_MODE": "native-probe",
+        ("probe-after-select", {"OPENMT2_TESTROOM_MODE": "native-probe",
                                 "OPENMT2_E07_FAIL_AFTER_CREATE": "after_select"}),
     ]
     for label, controls in cases:
@@ -4120,12 +4168,14 @@ def selftest_legacy_env_scoping():
                 "OPENMT2_E07_MUTATE": "draw",
                 "OPENMT2_E07_BREAK": "1",
                 "OPENMT2_E07_FAIL_AFTER_CREATE": "after_select",
+                # deprecated alias of OPENMT2_TESTROOM_MODE: also stripped
+                "OPENMT2_E07_MODE": "replay",
                 "OPENMT2_TESTROOM_RENDER_FAULT": "omit:1"}
     saved_env = dict((k, os.environ.get(k)) for k in poisoned)
     saved_run = RUN_DIR
     try:
         os.environ.update(poisoned)
-        env = child_env({"OPENMT2_E07_MODE": "replay"})
+        env = child_env({"OPENMT2_TESTROOM_MODE": "replay"})
         env_explicit = child_env({"OPENMT2_TESTROOM_MUTATE": "1"})
         stripped = all(k not in env for k in poisoned)
         explicit = (env_explicit.get("OPENMT2_TESTROOM_MUTATE") == "1"
@@ -4147,7 +4197,7 @@ def selftest_legacy_env_scoping():
             "import json, os, sys\n"
             "keys = ['OPENMT2_TESTROOM_FIXED_STEP', 'OPENMT2_TESTROOM_MUTATE',\n"
             "        'OPENMT2_TESTROOM_BREAK', 'OPENMT2_E07_MUTATE',\n"
-            "        'OPENMT2_E07_BREAK', 'OPENMT2_E07_MODE',\n"
+            "        'OPENMT2_E07_BREAK', 'OPENMT2_TESTROOM_MODE',\n"
             "        'OPENMT2_E07_SEQUENCE', 'OPENMT2_TESTROOM_RENDER_FAULT',\n"
             "        'OPENMT2_E07_FAIL_AFTER_CREATE', 'OPENMT2_TESTROOM_SCENARIO']\n"
             "with open(os.path.join(os.getcwd(), 'child-env.json'), 'w') as fh:\n"
@@ -4177,7 +4227,7 @@ def selftest_legacy_env_scoping():
                        not bad_e06
                        and legacy_e06.get("OPENMT2_TESTROOM_SCENARIO") == "ui_2d"))
         checks.append(("legacy E07 replay child ignores parent fixed-step/mutate",
-                       not bad_c3 and legacy_c3.get("OPENMT2_E07_MODE") == "replay"
+                       not bad_c3 and legacy_c3.get("OPENMT2_TESTROOM_MODE") == "replay"
                        and legacy_c3.get("OPENMT2_E07_SEQUENCE") == "c3_move.json"))
         # intentional legacy negative: the control is passed explicitly
         run_c3("c3_move", mutate="draw")
@@ -4482,7 +4532,7 @@ def detail_mentions(detail, needle):
 # stage manifest under <run_dir>/golden-candidates and never touches the
 # golden directory.  The operator reviews the staged PNGs/diff, then promotes
 # explicitly:
-#     python3 e06_testroom.py promote <stage-manifest.json> --approved <sha256>
+#     python3 testroom_driver.py promote <stage-manifest.json> --approved <sha256>
 # where <sha256> is the digest of the manifest file the reviewer approved.
 # Promotion re-reads the STAGED bytes: sha256, size and PNG format/1024x768
 # are verified from the file content, not from metadata; scenario names must
@@ -5296,6 +5346,16 @@ def selftest_native_trace_contract():
                                                  archived=True)
                        and bool(validate_native_trace(arch1, "c3_native_move", seq,
                                                       seq_sha))))
+        arch_new = json.loads(json.dumps(arch))
+        checks.append(("archive path reads a testroom-native-trace-4 trace",
+                       arch_new.get("schema") == "testroom-native-trace-4"
+                       and not validate_native_trace(arch_new, "c3_native_move", seq,
+                                                     seq_sha, archived=True)))
+        arch_legacy = json.loads(json.dumps(arch))
+        arch_legacy["schema"] = "e07-native-trace-4"
+        checks.append(("archive path reads a historical e07-native-trace-4 trace",
+                       not validate_native_trace(arch_legacy, "c3_native_move", seq,
+                                                 seq_sha, archived=True)))
 
     return checks
 
@@ -5399,7 +5459,7 @@ def main():
     if "--approved" in args:
         idx = args.index("--approved")
         if idx + 1 >= len(args):
-            print("e06_testroom: --approved needs the approved manifest sha256",
+            print("testroom_driver: --approved needs the approved manifest sha256",
                   file=sys.stderr)
             return 2
         approved_sha = args[idx + 1]
@@ -5410,7 +5470,7 @@ def main():
     errors = validate_expectations()
     if errors:
         for e in errors:
-            print("e06_testroom: expectations schema: %s" % e, file=sys.stderr)
+            print("testroom_driver: expectations schema: %s" % e, file=sys.stderr)
         return 2
     if mode == "selftest":
         return selftest()
@@ -5421,13 +5481,13 @@ def main():
         prepare()
         target = args[0] if args else "c3_native_move"
         if target not in NATIVE_SCENARIOS:
-            print("e06_testroom: frozen-clip-negative needs a native scenario, got %r"
+            print("testroom_driver: frozen-clip-negative needs a native scenario, got %r"
                   % target, file=sys.stderr)
             return 2
         return frozen_clip_negative(target)
     if mode == "archive-check":
         if len(args) < 2:
-            print("usage: e06_testroom.py archive-check <native-scenario> <trace.json> [...]",
+            print("usage: testroom_driver.py archive-check <native-scenario> <trace.json> [...]",
                   file=sys.stderr)
             return 2
         return check_archived_traces(args[0], args[1:])
@@ -5438,7 +5498,7 @@ def main():
         # re-read and re-decoded, and the publication is serialized,
         # journaled and recoverable.
         if len(args) != 1 or not approved_sha:
-            print("usage: e06_testroom.py promote <stage-manifest.json> "
+            print("usage: testroom_driver.py promote <stage-manifest.json> "
                   "--approved <manifest sha256>", file=sys.stderr)
             return 2
         prepare()
@@ -5456,19 +5516,19 @@ def main():
                 print("  %s: %s" % (key, out[key]))
         return 0 if ok else 1
     if mode not in ("run", "accept"):
-        sys.exit("usage: e06_testroom.py run|accept|promote|selftest|selftest-c3|"
+        sys.exit("usage: testroom_driver.py run|accept|promote|selftest|selftest-c3|"
                  "frozen-clip-negative|archive-check [--candidate] [--approved SHA] "
                  "[scenario ...]")
     known = (list(SCENARIOS) + list(FIXTURE_SCENARIOS) + list(C3_SCENARIOS)
              + list(NATIVE_SCENARIOS))
     unknown = [n for n in names if n not in known]
     if unknown:
-        print("e06_testroom: unknown scenario(s): %s (known: %s)"
+        print("testroom_driver: unknown scenario(s): %s (known: %s)"
               % (", ".join(unknown), ", ".join(known)), file=sys.stderr)
         return 2
     if len(set(names)) != len(names):
         dups = sorted(n for n in set(names) if names.count(n) > 1)
-        print("e06_testroom: duplicate scenario name(s) in one invocation: %s"
+        print("testroom_driver: duplicate scenario name(s) in one invocation: %s"
               % ", ".join(dups), file=sys.stderr)
         return 2
     # N-07: promotion scope.  accept is legacy-only or native-only, never a
@@ -5480,34 +5540,34 @@ def main():
         other_req = [n for n in names
                      if n not in NATIVE_SCENARIOS and n not in FIXTURE_SCENARIOS]
         if fixture_req and (native_req or other_req):
-            print("e06_testroom: accept is legacy-only, fixture-only or "
+            print("testroom_driver: accept is legacy-only, fixture-only or "
                   "native-only; refusing the mixed set: %s" % ", ".join(names),
                   file=sys.stderr)
             return 2
         if native_req and other_req:
-            print("e06_testroom: accept is legacy-only or native-only; refusing the "
+            print("testroom_driver: accept is legacy-only or native-only; refusing the "
                   "mixed set: %s" % ", ".join(names), file=sys.stderr)
             return 2
         if native_req:
             missing = [n for n in ("c3_native_map", "c3_native_map_open")
                        if n not in native_req]
             if missing:
-                print("e06_testroom: native accept requires the full wall pair "
+                print("testroom_driver: native accept requires the full wall pair "
                       "c3_native_map + c3_native_map_open (missing: %s); N-07 "
                       "single-map accept is refused" % ", ".join(missing),
                       file=sys.stderr)
                 return 2
         if native_req:
-            print("e06_testroom: native accept set %s is STAGE-ONLY (N-07): the "
+            print("testroom_driver: native accept set %s is STAGE-ONLY (N-07): the "
                   "candidates are written under %s/golden-candidates and the golden "
                   "directory is NOT touched.  Review the staged manifest, then run "
-                  "'e06_testroom.py promote <manifest> --approved <sha256>'."
+                  "'testroom_driver.py promote <manifest> --approved <sha256>'."
                   % (", ".join(names), RUN_DIR))
         if fixture_req:
-            print("e06_testroom: fixture accept set %s is STAGE-ONLY: the "
+            print("testroom_driver: fixture accept set %s is STAGE-ONLY: the "
                   "candidates are written under %s/golden-candidates and the golden "
                   "directory is NOT touched.  Review the staged manifest, then run "
-                  "'e06_testroom.py promote <manifest> --approved <sha256>'."
+                  "'testroom_driver.py promote <manifest> --approved <sha256>'."
                   % (", ".join(names), RUN_DIR))
     prepare()
     results = []
@@ -5563,11 +5623,11 @@ def main():
                 summary["staged_manifest"] = str(mpath)
                 summary["staged_manifest_sha256"] = msha
                 summary["ok"] = all(r["ok"] for r in results)
-                print("e06_testroom: native accept staged %d candidate(s) under %s"
+                print("testroom_driver: native accept staged %d candidate(s) under %s"
                       % (len(native_results), stage_dir))
-                print("e06_testroom: review the staged PNGs and %s (sha256 %s), then:"
+                print("testroom_driver: review the staged PNGs and %s (sha256 %s), then:"
                       % (mpath, msha))
-                print("  python3 e06_testroom.py promote %s --approved %s"
+                print("  python3 testroom_driver.py promote %s --approved %s"
                       % (mpath, msha))
             except ValueError as exc:
                 for r in native_results:
@@ -5575,7 +5635,7 @@ def main():
                                    % (exc, r.get("golden_candidate")))
                 summary["ok"] = False
                 summary["stage_error"] = str(exc)
-                print("e06_testroom: native accept refused at staging: %s" % exc)
+                print("testroom_driver: native accept refused at staging: %s" % exc)
             summary["results"] = results
         elif fixture_results:
             # P3-2a: fixture accept is STAGE-ONLY, same review/promote flow.
@@ -5585,11 +5645,11 @@ def main():
                 summary["staged_manifest"] = str(mpath)
                 summary["staged_manifest_sha256"] = msha
                 summary["ok"] = all(r["ok"] for r in results)
-                print("e06_testroom: fixture accept staged %d candidate(s) under %s"
+                print("testroom_driver: fixture accept staged %d candidate(s) under %s"
                       % (len(fixture_results), stage_dir))
-                print("e06_testroom: review the staged PNGs and %s (sha256 %s), then:"
+                print("testroom_driver: review the staged PNGs and %s (sha256 %s), then:"
                       % (mpath, msha))
-                print("  python3 e06_testroom.py promote %s --approved %s"
+                print("  python3 testroom_driver.py promote %s --approved %s"
                       % (mpath, msha))
             except ValueError as exc:
                 for r in fixture_results:
@@ -5597,7 +5657,7 @@ def main():
                                    % (exc, r.get("golden_candidate")))
                 summary["ok"] = False
                 summary["stage_error"] = str(exc)
-                print("e06_testroom: fixture accept refused at staging: %s" % exc)
+                print("testroom_driver: fixture accept refused at staging: %s" % exc)
             summary["results"] = results
         else:
             # legacy accept keeps its direct per-scenario golden write

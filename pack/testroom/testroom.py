@@ -3,6 +3,7 @@
 # the captured frame is written to OPENMT2_TESTROOM_SHOT.
 # Everything here is synthetic: no server, no login, no game assets.
 import os
+import sys
 import app
 import grp
 import grpImage
@@ -528,7 +529,7 @@ SCENARIOS = {
 # ===========================================================================
 # E07 3C scene (interactive / replay) - Stage A part 2.
 #
-# ONE scene, two entry modes selected by OPENMT2_E07_MODE:
+# ONE scene, two entry modes selected by OPENMT2_TESTROOM_MODE:
 #   interactive  real window, real input through the window callbacks, real
 #                elapsed time clamped per tick, 2D HUD legend, Esc quits.
 #   replay       the same scene, the same window callbacks and the same
@@ -574,32 +575,32 @@ try:
 except ImportError:
     hashlib = None
 
-E07_SCREEN_W = 1024
-E07_SCREEN_H = 768
-E07_TICK_DT = 1.0 / 30.0
-E07_ANIM_WRAP = 600.0
-E07_BG = (0.10, 0.12, 0.16)
-E07_RUN_DIR = os.environ.get("OPENMT2_TESTROOM_RUN_DIR", "")
-E07_SEQUENCE = os.environ.get("OPENMT2_E07_SEQUENCE", "")
-E07_SEQUENCE_SCHEMA = "e07-3c-replay-1"
+TESTROOM_SCREEN_W = 1024
+TESTROOM_SCREEN_H = 768
+TESTROOM_TICK_DT = 1.0 / 30.0
+TESTROOM_ANIM_WRAP = 600.0
+TESTROOM_BG = (0.10, 0.12, 0.16)
+TESTROOM_RUN_DIR = os.environ.get("OPENMT2_TESTROOM_RUN_DIR", "")
+TESTROOM_SEQUENCE = os.environ.get("OPENMT2_E07_SEQUENCE", "")
+TESTROOM_SEQUENCE_SCHEMA = "e07-3c-replay-1"
 # Stage B: deterministic state trace of an automated run, written next to the
 # captures (D6): $RUN_DIR/state/<scenario>.json.  Schema version is part of the
 # contract the driver validates.
-E07_TRACE_SCHEMA = "e07-3c-trace-1"
-E07_STATE_DIR = "state"
+TESTROOM_TRACE_SCHEMA = "e07-3c-trace-1"
+TESTROOM_STATE_DIR = "state"
 # Negative controls (selftest only; the driver never sets them for a real
 # run):
 #   OPENMT2_E07_BREAK=1     drop the first dispatched movement key_down
 #   OPENMT2_E07_MUTATE=draw do not draw the actor (state stays valid)
 #   OPENMT2_E07_MUTATE=pose freeze the sampled animation local time at 0
-E07_BREAK = env_flag("OPENMT2_E07_BREAK")
-_E07_MUTATE_RAW = os.environ.get("OPENMT2_E07_MUTATE")
-E07_MUTATE = "" if _E07_MUTATE_RAW is None else str(_E07_MUTATE_RAW).strip().lower()
+TESTROOM_BREAK = env_flag("OPENMT2_E07_BREAK")
+_TESTROOM_MUTATE_RAW = os.environ.get("OPENMT2_E07_MUTATE")
+TESTROOM_MUTATE = "" if _TESTROOM_MUTATE_RAW is None else str(_TESTROOM_MUTATE_RAW).strip().lower()
 # interactive smoke knobs: OPENMT2_E07_TICKS > 0 bounds the manual loop and
 # OPENMT2_E07_SHOT arms one capture on its last tick (both off by default, so
 # a manual run is unbounded and captures nothing)
-E07_TICKS = int(os.environ.get("OPENMT2_E07_TICKS", "0") or "0")
-E07_SHOT = os.environ.get("OPENMT2_E07_SHOT", "")
+TESTROOM_TICKS = int(os.environ.get("OPENMT2_E07_TICKS", "0") or "0")
+TESTROOM_SHOT = os.environ.get("OPENMT2_E07_SHOT", "")
 
 # --- DIK codes: the values the client hands to OnKeyDown/OnKeyUp -----------
 DIK_ESCAPE = 0x01
@@ -624,10 +625,10 @@ WALL_THICK = 20.0
 WALL_HEIGHT = 90.0
 WALL_COLOR = (0.38, 0.40, 0.48)
 FLOOR_COLOR = (0.30, 0.32, 0.38)
-BG_COLOR = E07_BG
+BG_COLOR = TESTROOM_BG
 
 
-def e07_props():
+def testroom_props():
     """The one scene table: id, kind, box (x0, y0, x1, y1), z0, z1, colour.
 
     kind: floor | wall | solid | landmark.  The four walls are derived from
@@ -650,14 +651,14 @@ def e07_props():
     ]
 
 
-E07_PROPS = e07_props()
+TESTROOM_PROPS = testroom_props()
 # collision boxes: the two solid obstacles only (the arena boundary is
 # ARENA_LIMIT and the walls render exactly on its outer edge)
-E07_SOLIDS = [(p[0], p[2], p[3], p[4], p[5]) for p in E07_PROPS if p[1] == "solid"]
+TESTROOM_SOLIDS = [(p[0], p[2], p[3], p[4], p[5]) for p in TESTROOM_PROPS if p[1] == "solid"]
 
 # --- actor -----------------------------------------------------------------
-ACTOR_MODEL = "e07_actor.gr2"
-ACTOR_MOTION = ((0, "e07_actor_idle.gr2"), (1, "e07_actor_move.gr2"))
+ACTOR_MODEL = "actor.gr2"
+ACTOR_MOTION = ((0, "actor_idle.gr2"), (1, "actor_move.gr2"))
 ACTOR_IDLE_KEY = 0
 ACTOR_MOVE_KEY = 1
 ACTOR_HALF = 34.0          # footprint half extent on x and y (collision)
@@ -683,7 +684,7 @@ DRAG_PITCH_PER_PX = 0.25   # deg per pointer pixel (drag pitch)
 CAM_TOLERANCE = 0.75       # readback tolerance for the camera check (units)
 
 
-def e07_angle_delta(delta):
+def testroom_angle_delta(delta):
     """Wrap an angle difference into (-180, 180] (shortest turn)."""
     while delta > 180.0:
         delta -= 360.0
@@ -692,7 +693,7 @@ def e07_angle_delta(delta):
     return delta
 
 
-def e07_wrap_angle(angle):
+def testroom_wrap_angle(angle):
     while angle > 360.0:
         angle -= 360.0
     while angle <= -360.0:
@@ -700,22 +701,22 @@ def e07_wrap_angle(angle):
     return angle
 
 
-def e07_advance_clip_time(anim_time, dt):
-    """Advance the local clip clock one tick, wrapping at E07_ANIM_WRAP.
+def testroom_advance_clip_time(anim_time, dt):
+    """Advance the local clip clock one tick, wrapping at TESTROOM_ANIM_WRAP.
 
-    Returns (anim_time, wrapped): the clock is kept in [0, E07_ANIM_WRAP) and
+    Returns (anim_time, wrapped): the clock is kept in [0, TESTROOM_ANIM_WRAP) and
     the flag says that this tick's local time is smaller than the previous
     tick's, so no clip switch may be made on it (E07-R2-07).
     """
     anim_time += dt
     wrapped = False
-    if anim_time >= E07_ANIM_WRAP:
-        anim_time -= E07_ANIM_WRAP
+    if anim_time >= TESTROOM_ANIM_WRAP:
+        anim_time -= TESTROOM_ANIM_WRAP
         wrapped = True
     return anim_time, wrapped
 
 
-def e07_clip_switch(wrapped, want_key, motion_key):
+def testroom_clip_switch(wrapped, want_key, motion_key):
     """Key to bind on this tick, or None to keep the clip that is playing.
 
     D1: a clip switch happens only at a strictly increasing local time (a
@@ -732,12 +733,12 @@ def e07_clip_switch(wrapped, want_key, motion_key):
     return None
 
 
-def e07_note(contacts, entry):
+def testroom_note(contacts, entry):
     if entry not in contacts:
         contacts.append(entry)
 
 
-def e07_move_actor(x, y, dx, dy):
+def testroom_move_actor(x, y, dx, dy):
     """Bounded-substep, axis-separated move with edge slide.
 
     The actor footprint is a box of ACTOR_HALF half extents.  A tick is split
@@ -762,46 +763,46 @@ def e07_move_actor(x, y, dx, dy):
     for _step in range(steps):
         if sx != 0.0:
             nx = x + sx
-            for pid, bx0, by0, bx1, by1 in E07_SOLIDS:
+            for pid, bx0, by0, bx1, by1 in TESTROOM_SOLIDS:
                 if y + h > by0 and y - h < by1 and nx + h > bx0 and nx - h < bx1:
                     if sx > 0.0:
                         nx = min(nx, bx0 - h)
-                        e07_note(contacts, pid + ".-x")
+                        testroom_note(contacts, pid + ".-x")
                     else:
                         nx = max(nx, bx1 + h)
-                        e07_note(contacts, pid + ".+x")
+                        testroom_note(contacts, pid + ".+x")
             clamped = nx
             if clamped < x0 + h:
                 clamped = x0 + h
-                e07_note(contacts, "arena.-x")
+                testroom_note(contacts, "arena.-x")
             elif clamped > x1 - h:
                 clamped = x1 - h
-                e07_note(contacts, "arena.+x")
+                testroom_note(contacts, "arena.+x")
             applied_x += clamped - x
             x = clamped
         if sy != 0.0:
             ny = y + sy
-            for pid, bx0, by0, bx1, by1 in E07_SOLIDS:
+            for pid, bx0, by0, bx1, by1 in TESTROOM_SOLIDS:
                 if x + h > bx0 and x - h < bx1 and ny + h > by0 and ny - h < by1:
                     if sy > 0.0:
                         ny = min(ny, by0 - h)
-                        e07_note(contacts, pid + ".-y")
+                        testroom_note(contacts, pid + ".-y")
                     else:
                         ny = max(ny, by1 + h)
-                        e07_note(contacts, pid + ".+y")
+                        testroom_note(contacts, pid + ".+y")
             clamped = ny
             if clamped < y0 + h:
                 clamped = y0 + h
-                e07_note(contacts, "arena.-y")
+                testroom_note(contacts, "arena.-y")
             elif clamped > y1 - h:
                 clamped = y1 - h
-                e07_note(contacts, "arena.+y")
+                testroom_note(contacts, "arena.+y")
             applied_y += clamped - y
             y = clamped
     return x, y, applied_x, applied_y, contacts
 
 
-def e07_camera_expected(tgt, distance, pitch, rotation):
+def testroom_camera_expected(tgt, distance, pitch, rotation):
     """Eye implied by (target, distance, pitch, rotation), from the engine's
     SetPositionCamera convention: eye = tgt + d*cos(p)*(-sin r, -cos r, 0)
     + d*sin(p)*(0, 0, 1); pitch > 0 lifts the eye, rotation > 0 turns the
@@ -814,7 +815,7 @@ def e07_camera_expected(tgt, distance, pitch, rotation):
             tgt[2] + distance * math.sin(tp))
 
 
-def e07_check_camera(tick, submitted, cam, eye, tgt):
+def testroom_check_camera(tick, submitted, cam, eye, tgt):
     """Fail closed when the engine camera does not match the submission.
 
     Verifies, on every tick, the target height, the centre x/y signs and the
@@ -829,7 +830,7 @@ def e07_check_camera(tick, submitted, cam, eye, tgt):
         problems.append("target.y %.3f != submitted %.3f" % (tgt[1], sy))
     if abs(tgt[2] - CAM_LOOK_HEIGHT) > CAM_TOLERANCE:
         problems.append("target.z %.3f != look height %.3f" % (tgt[2], CAM_LOOK_HEIGHT))
-    want = e07_camera_expected(tgt, distance, pitch, rotation)
+    want = testroom_camera_expected(tgt, distance, pitch, rotation)
     for axis, name in ((0, "x"), (1, "y"), (2, "z")):
         if abs(eye[axis] - want[axis]) > CAM_TOLERANCE:
             problems.append("eye.%s %.3f != expected %.3f" % (name, eye[axis], want[axis]))
@@ -839,7 +840,7 @@ def e07_check_camera(tick, submitted, cam, eye, tgt):
         problems.append("app.GetCamera pitch %.3f != %.3f" % (cam[1], pitch))
     if abs(cam[3] - CAM_LOOK_HEIGHT) > CAM_TOLERANCE:
         problems.append("app.GetCamera height %.3f != %.3f" % (cam[3], CAM_LOOK_HEIGHT))
-    if abs(e07_angle_delta(cam[2] - rotation)) > CAM_TOLERANCE:
+    if abs(testroom_angle_delta(cam[2] - rotation)) > CAM_TOLERANCE:
         problems.append("app.GetCamera rotation %.3f != %.3f" % (cam[2], rotation))
     if problems:
         raise RuntimeError("3C camera check failed at tick %d: %s"
@@ -848,12 +849,12 @@ def e07_check_camera(tick, submitted, cam, eye, tgt):
 
 # --- Stage B: deterministic observation helpers ----------------------------
 
-def e07_r6(value):
+def testroom_r6(value):
     """Round a measured value to 6 decimals for the deterministic trace."""
     return round(float(value), 6)
 
 
-def e07_read_transform(thing):
+def testroom_read_transform(thing):
     """Observed actor transform from the engine world matrix.
 
     Uses the testroom-only grpThing.GetPosition/GetRotation getters, which
@@ -867,19 +868,19 @@ def e07_read_transform(thing):
     if get_position is None or get_rotation is None:
         return {"supported": False, "x": None, "y": None, "z": None, "yaw": None}
     pos = get_position(thing)
-    return {"supported": True, "x": e07_r6(pos[0]), "y": e07_r6(pos[1]),
-            "z": e07_r6(pos[2]), "yaw": e07_r6(get_rotation(thing))}
+    return {"supported": True, "x": testroom_r6(pos[0]), "y": testroom_r6(pos[1]),
+            "z": testroom_r6(pos[2]), "yaw": testroom_r6(get_rotation(thing))}
 
 
-E07_DISPATCH = [0]
-E07_BREAK_STATE = {"done": False}
-E07_MOVE_KEYS = (DIK_W, DIK_A, DIK_S, DIK_D)
-E07_COMMANDS = ("key_down", "key_up", "mouse_move", "mouse_left_down",
+TESTROOM_DISPATCH = [0]
+TESTROOM_BREAK_STATE = {"done": False}
+TESTROOM_MOVE_KEYS = (DIK_W, DIK_A, DIK_S, DIK_D)
+TESTROOM_COMMANDS = ("key_down", "key_up", "mouse_move", "mouse_left_down",
                 "mouse_left_up", "focus_lost")
-E07_SEQUENCE_META = {}
+TESTROOM_SEQUENCE_META = {}
 
 
-def e07_int_arg(command, index, low, high):
+def testroom_int_arg(command, index, low, high):
     value = command[index]
     if isinstance(value, bool) or not isinstance(value, int):
         raise RuntimeError("3C: replay command %r argument %d is not an int"
@@ -890,29 +891,29 @@ def e07_int_arg(command, index, low, high):
     return int(value)
 
 
-def e07_check_command(command):
+def testroom_check_command(command):
     """Validate one replay command, return its normalised form."""
     if not isinstance(command, list) or not command:
         raise RuntimeError("3C: malformed replay command %r" % (command,))
     name = command[0]
-    if not isinstance(name, basestring) or str(name) not in E07_COMMANDS:
+    if not isinstance(name, basestring) or str(name) not in TESTROOM_COMMANDS:
         raise RuntimeError("3C: unknown replay command %r" % (name,))
     name = str(name)
     if name in ("key_down", "key_up"):
         if len(command) != 2:
             raise RuntimeError("3C: %s expects 1 argument: %r" % (name, command))
-        return [name, e07_int_arg(command, 1, 0, 255)]
+        return [name, testroom_int_arg(command, 1, 0, 255)]
     if name in ("mouse_move", "mouse_left_down", "mouse_left_up"):
         if len(command) != 3:
             raise RuntimeError("3C: %s expects 2 arguments: %r" % (name, command))
-        return [name, e07_int_arg(command, 1, 0, E07_SCREEN_W - 1),
-                e07_int_arg(command, 2, 0, E07_SCREEN_H - 1)]
+        return [name, testroom_int_arg(command, 1, 0, TESTROOM_SCREEN_W - 1),
+                testroom_int_arg(command, 2, 0, TESTROOM_SCREEN_H - 1)]
     if len(command) != 1:
         raise RuntimeError("3C: focus_lost takes no arguments: %r" % (command,))
     return [name]
 
 
-def e07_check_order(ticks):
+def testroom_check_order(ticks):
     """Fail closed on a repeated edge or an ambiguous same-tick order.
 
     Walks the whole sequence with the held-key set and the drag flag: a
@@ -959,7 +960,7 @@ def e07_check_order(ticks):
                 drag = False
 
 
-def e07_dispatch(commands):
+def testroom_dispatch(commands):
     """Dispatch one replay tick: wndMgr.Run* only, the platform input path.
 
     Returns (dispatched, dropped): the commands actually handed to the window
@@ -968,12 +969,12 @@ def e07_dispatch(commands):
     dispatched = []
     dropped = []
     for command in commands:
-        if (E07_BREAK and not E07_BREAK_STATE["done"]
-                and command[0] == "key_down" and command[1] in E07_MOVE_KEYS):
+        if (TESTROOM_BREAK and not TESTROOM_BREAK_STATE["done"]
+                and command[0] == "key_down" and command[1] in TESTROOM_MOVE_KEYS):
             # negative control: drop one movement event before dispatch.  The
             # trace records the dropped command, the observed edge count differs
             # from the dispatched one and the state assertions fail.
-            E07_BREAK_STATE["done"] = True
+            TESTROOM_BREAK_STATE["done"] = True
             dropped.append(command)
             continue
         name = command[0]
@@ -991,12 +992,12 @@ def e07_dispatch(commands):
             wndMgr.RunFocusLost()
         else:
             raise RuntimeError("3C: unknown replay command %r" % (name,))
-        E07_DISPATCH[0] += 1
+        TESTROOM_DISPATCH[0] += 1
         dispatched.append(command)
     return dispatched, dropped
 
 
-def e07_read_sequence(name):
+def testroom_read_sequence(name):
     """Read the committed sequence from RUN_DIR/pack/testroom/sequences.
 
     No __file__ inference and no writable fallback: the path is the read-only
@@ -1007,11 +1008,11 @@ def e07_read_sequence(name):
     """
     if not name:
         raise RuntimeError("3C: replay mode needs OPENMT2_E07_SEQUENCE")
-    if not E07_RUN_DIR:
+    if not TESTROOM_RUN_DIR:
         raise RuntimeError("3C: replay mode needs OPENMT2_TESTROOM_RUN_DIR")
     if "/" in name or ".." in name or not name.endswith(".json"):
         raise RuntimeError("3C: bad sequence name %r" % (name,))
-    path = os.path.join(E07_RUN_DIR, "pack", "testroom", "sequences", name)
+    path = os.path.join(TESTROOM_RUN_DIR, "pack", "testroom", "sequences", name)
     if not os.path.isfile(path):
         raise RuntimeError("3C: sequence not found: %s" % path)
     handle = open(path, "rb")
@@ -1023,10 +1024,10 @@ def e07_read_sequence(name):
     if hashlib is not None:
         digest = hashlib.sha256(data).hexdigest()
     parsed = json.loads(data)
-    if not isinstance(parsed, dict) or parsed.get("schema") != E07_SEQUENCE_SCHEMA:
+    if not isinstance(parsed, dict) or parsed.get("schema") != TESTROOM_SEQUENCE_SCHEMA:
         raise RuntimeError("3C: sequence schema %r is not %r"
                            % (parsed.get("schema") if isinstance(parsed, dict) else None,
-                              E07_SEQUENCE_SCHEMA))
+                              TESTROOM_SEQUENCE_SCHEMA))
     scenario = parsed.get("sequence")
     if (not isinstance(scenario, basestring) or scenario != name[:-len(".json")]
             or "/" in scenario or ".." in scenario):
@@ -1047,11 +1048,11 @@ def e07_read_sequence(name):
             raise RuntimeError("3C: sequence tick %d commands is not a list" % index)
         normalized = []
         for command in commands:
-            normalized.append(e07_check_command(command))
+            normalized.append(testroom_check_command(command))
         entry["commands"] = normalized
-    e07_check_order(ticks)
-    dt = float(parsed.get("dt", E07_TICK_DT))
-    if abs(dt - E07_TICK_DT) > 0.000001:
+    testroom_check_order(ticks)
+    dt = float(parsed.get("dt", TESTROOM_TICK_DT))
+    if abs(dt - TESTROOM_TICK_DT) > 0.000001:
         raise RuntimeError("3C: sequence dt %r is not the 1/30 s tick" % (dt,))
     captures = parsed.get("captures", [])
     if not isinstance(captures, list):
@@ -1084,9 +1085,9 @@ def e07_read_sequence(name):
         seen_names[shot] = True
         entry["name"] = str(shot)
         entry["id"] = str(cap_id)
-    E07_SEQUENCE_META["id"] = "pack/testroom/sequences/" + name
-    E07_SEQUENCE_META["sha256"] = digest
-    E07_SEQUENCE_META["bytes"] = len(data)
+    TESTROOM_SEQUENCE_META["id"] = "pack/testroom/sequences/" + name
+    TESTROOM_SEQUENCE_META["sha256"] = digest
+    TESTROOM_SEQUENCE_META["bytes"] = len(data)
     print("3C sequence name=%s schema=%s path=%s realpath=%s bytes=%d sha256=%s "
           "ticks=%d captures=%d dt=%.6f"
           % (name, parsed.get("schema"), path, os.path.realpath(path), len(data),
@@ -1094,10 +1095,10 @@ def e07_read_sequence(name):
     return parsed
 
 
-E07_HUD = {}
+TESTROOM_HUD = {}
 
 
-def e07_hud_init():
+def testroom_hud_init():
     legend = grpText.Generate()
     grpText.SetText(legend, "WASD move  Shift run  LMB drag orbit  Q/E rotate  R/F pitch  +/- zoom  Esc quit")
     grpText.SetFontName(legend, "Arial")
@@ -1110,35 +1111,35 @@ def e07_hud_init():
     grpText.SetFontColor(state, 0.85, 0.90, 0.55)
     grpText.SetPosition(state, 16, 40)
     grpText.Update(state)
-    E07_HUD["legend"] = legend
-    E07_HUD["state"] = state
-    E07_HUD["text"] = ""
+    TESTROOM_HUD["legend"] = legend
+    TESTROOM_HUD["state"] = state
+    TESTROOM_HUD["text"] = ""
 
 
-def e07_hud_update(window, tick):
+def testroom_hud_update(window, tick):
     text = ("pos=(%.0f,%.0f) yaw=%.0f clip=%s t=%.2f cam=(%.0f,%.0f,%.0f) drag=%d held=%d tick=%d"
             % (window.x, window.y, window.yaw,
                "move" if window.motion_key == ACTOR_MOVE_KEY else "idle",
                window.anim_time, window.cam_distance, window.cam_pitch,
                window.cam_rotation, 1 if window.drag else 0, len(window.held), tick))
-    if text != E07_HUD.get("text"):
-        grpText.SetText(E07_HUD["state"], text)
-        grpText.Update(E07_HUD["state"])
-        E07_HUD["text"] = text
-    grpText.Render(E07_HUD["legend"])
-    grpText.Render(E07_HUD["state"])
+    if text != TESTROOM_HUD.get("text"):
+        grpText.SetText(TESTROOM_HUD["state"], text)
+        grpText.Update(TESTROOM_HUD["state"])
+        TESTROOM_HUD["text"] = text
+    grpText.Render(TESTROOM_HUD["legend"])
+    grpText.Render(TESTROOM_HUD["state"])
 
 
-def e07_render(window, tick):
+def testroom_render(window, tick):
     """Draw one frame: opaque background, 3D pass, interface HUD (manual)."""
     eye = grp.GetCameraPosition()
     target = grp.GetTargetPosition()
     cam = app.GetCamera()
-    e07_check_camera(tick, window.expected_now, cam, eye, target)
+    testroom_check_camera(tick, window.expected_now, cam, eye, target)
     # 1. opaque background, drawn by the scene (E06 FrameClear is untouched)
     grp.SetInterfaceRenderState()
     grp.SetDiffuseColor(BG_COLOR[0], BG_COLOR[1], BG_COLOR[2], 1.0)
-    grp.RenderBar(-1, -1, E07_SCREEN_W + 2, E07_SCREEN_H + 2)
+    grp.RenderBar(-1, -1, TESTROOM_SCREEN_W + 2, TESTROOM_SCREEN_H + 2)
     # 2. clear depth only: the background stays in the colour buffer
     grp.ClearDepthBuffer()
     # 3. 3D pass.  The interface pass left identity view/projection transforms.
@@ -1149,10 +1150,10 @@ def e07_render(window, tick):
     #    submitted one tick earlier.  No grp.SetEyeCamera anywhere.
     grp.PushState()
     grp.SetGameRenderState()
-    grp.SetPerspective(45.0, float(E07_SCREEN_W) / float(E07_SCREEN_H), 100.0, 6000.0)
+    grp.SetPerspective(45.0, float(TESTROOM_SCREEN_W) / float(TESTROOM_SCREEN_H), 100.0, 6000.0)
     grp.PushState()
     grp.PopState()
-    for prop in E07_PROPS:
+    for prop in TESTROOM_PROPS:
         # table columns: id, kind, x0, y0, x1, y1, z0, z1, colour
         grp.SetDiffuseColor(prop[8][0], prop[8][1], prop[8][2], 1.0)
         if prop[1] == "floor":
@@ -1165,12 +1166,12 @@ def e07_render(window, tick):
     grpThing.Update(window.thing)
     # negative control OPENMT2_E07_MUTATE=draw: the actor is not drawn; the
     # state and the trace stay valid, the rendered frame is missing the actor
-    if E07_MUTATE != "draw":
+    if TESTROOM_MUTATE != "draw":
         grpThing.Render(window.thing)
     grp.PopState()
     grp.SetInterfaceRenderState()
     if window.mode == "interactive":
-        e07_hud_update(window, tick)
+        testroom_hud_update(window, tick)
     return eye, target, cam
 
 
@@ -1181,7 +1182,7 @@ class E07Window(object):
         self.hWnd = wndMgr.Register(self, "GAME")
         wndMgr.SetName(self.hWnd, "E07Scene3C")
         wndMgr.SetWindowPosition(self.hWnd, 0, 0)
-        wndMgr.SetWindowSize(self.hWnd, E07_SCREEN_W, E07_SCREEN_H)
+        wndMgr.SetWindowSize(self.hWnd, TESTROOM_SCREEN_W, TESTROOM_SCREEN_H)
         wndMgr.Show(self.hWnd)
         self.thing = thing
         self.mode = mode
@@ -1237,8 +1238,8 @@ class E07Window(object):
         self.dispatched_total = 0
         self.dropped_total = 0
         self.scenario = sequence.get("sequence") if sequence else ""
-        self.sequence_meta = dict(E07_SEQUENCE_META)
-        self.framebuffer = (E07_SCREEN_W, E07_SCREEN_H)
+        self.sequence_meta = dict(TESTROOM_SEQUENCE_META)
+        self.framebuffer = (TESTROOM_SCREEN_W, TESTROOM_SCREEN_H)
         self.exit_error = None
         self.finalized = False
         # pointer of record: in replay only a sequence mouse command moves the
@@ -1288,10 +1289,10 @@ class E07Window(object):
     # --- simulation --------------------------------------------------------
     def step_dt(self):
         if self.mode == "replay":
-            return E07_TICK_DT
+            return TESTROOM_TICK_DT
         now = time.time()
         if self.last_time is None:
-            dt = E07_TICK_DT
+            dt = TESTROOM_TICK_DT
         else:
             dt = now - self.last_time
             if dt < 0.0:
@@ -1341,15 +1342,15 @@ class E07Window(object):
             dy = iy * speed * dt
             # face the movement direction, shortest turn; yaw 0 faces -Y
             want_yaw = math.degrees(math.atan2(ix, -iy))
-            delta = e07_angle_delta(want_yaw - self.yaw)
+            delta = testroom_angle_delta(want_yaw - self.yaw)
             step = TURN_RATE * dt
             if delta > step:
                 delta = step
             elif delta < -step:
                 delta = -step
-            self.yaw = e07_wrap_angle(self.yaw + delta)
+            self.yaw = testroom_wrap_angle(self.yaw + delta)
         attempted = (dx, dy)
-        new_x, new_y, applied_x, applied_y, contacts = e07_move_actor(
+        new_x, new_y, applied_x, applied_y, contacts = testroom_move_actor(
             self.x, self.y, dx, dy)
         self.x = new_x
         self.y = new_y
@@ -1359,13 +1360,13 @@ class E07Window(object):
         # local time, zero blend.  The 600 s clock wrap keeps the clip that is
         # playing for that tick and re-arms the switch on the next one, whose
         # local time is strictly greater again (E07-R2-07).
-        self.anim_time, wrapped = e07_advance_clip_time(self.anim_time, dt)
+        self.anim_time, wrapped = testroom_advance_clip_time(self.anim_time, dt)
         want_key = ACTOR_MOVE_KEY if self.moving else ACTOR_IDLE_KEY
-        switch_to = e07_clip_switch(wrapped, want_key, self.motion_key)
+        switch_to = testroom_clip_switch(wrapped, want_key, self.motion_key)
         if switch_to is not None:
             # negative control OPENMT2_E07_MUTATE=pose: never bind a motion so
             # the rendered pose stays at rest while the state stays valid
-            if E07_MUTATE != "pose":
+            if TESTROOM_MUTATE != "pose":
                 grpThing.SetMotion(self.thing, switch_to, 0.0, 0, 1.0)
             self.motion_key = switch_to
         grpThing.SetLocalTime(self.thing, self.anim_time)
@@ -1407,7 +1408,7 @@ class E07Window(object):
             self.cam_distance = CAM_DISTANCE_MIN
         elif self.cam_distance > CAM_DISTANCE_MAX:
             self.cam_distance = CAM_DISTANCE_MAX
-        self.cam_rotation = e07_wrap_angle(self.cam_rotation)
+        self.cam_rotation = testroom_wrap_angle(self.cam_rotation)
         # the only camera writers: SetCenterPosition + SetCamera.  The script
         # y is the world y: the binding negates it and CApplicationCamera
         # negates it again, so the engine target is app.SetCenterPosition(x, y).
@@ -1461,27 +1462,27 @@ class E07Window(object):
             "pointer": [int(mx), int(my)],
             "held": sorted(int(k) for k in self.held.keys()),
             "drag": 1 if self.drag else 0,
-            "actor": {"x": e07_r6(self.x), "y": e07_r6(self.y), "z": 0.0,
-                      "yaw": e07_r6(self.yaw), "speed": e07_r6(self.applied_speed)},
-            "transform": e07_read_transform(self.thing),
-            "motion": {"attempted": [e07_r6(attempt[0]), e07_r6(attempt[1])],
-                       "applied": [e07_r6(applied[0]), e07_r6(applied[1])]},
+            "actor": {"x": testroom_r6(self.x), "y": testroom_r6(self.y), "z": 0.0,
+                      "yaw": testroom_r6(self.yaw), "speed": testroom_r6(self.applied_speed)},
+            "transform": testroom_read_transform(self.thing),
+            "motion": {"attempted": [testroom_r6(attempt[0]), testroom_r6(attempt[1])],
+                       "applied": [testroom_r6(applied[0]), testroom_r6(applied[1])]},
             "collision": {"contacts": list(self.contacts)},
             "clip": {"key": -1 if self.motion_key is None else int(self.motion_key),
-                     "requested_time": e07_r6(self.anim_time),
+                     "requested_time": testroom_r6(self.anim_time),
                      "observed_time": round(float(sampled), 2),
                      "observed_offset": round(float(sampled_offset), 2)},
             "camera": {
-                "requested": {"target": [e07_r6(self.submitted[0]), e07_r6(self.submitted[1])],
-                              "distance": e07_r6(self.submitted[2]),
-                              "pitch": e07_r6(self.submitted[3]),
-                              "rotation": e07_r6(self.submitted[4])},
-                "lagged_target": [e07_r6(self.expected_now[0]), e07_r6(self.expected_now[1])],
-                "observed": {"eye": [e07_r6(eye[0]), e07_r6(eye[1]), e07_r6(eye[2])],
-                             "target": [e07_r6(target[0]), e07_r6(target[1]),
-                                        e07_r6(target[2])],
-                             "distance": e07_r6(cam[0]), "pitch": e07_r6(cam[1]),
-                             "rotation": e07_r6(cam[2]), "height": e07_r6(cam[3])},
+                "requested": {"target": [testroom_r6(self.submitted[0]), testroom_r6(self.submitted[1])],
+                              "distance": testroom_r6(self.submitted[2]),
+                              "pitch": testroom_r6(self.submitted[3]),
+                              "rotation": testroom_r6(self.submitted[4])},
+                "lagged_target": [testroom_r6(self.expected_now[0]), testroom_r6(self.expected_now[1])],
+                "observed": {"eye": [testroom_r6(eye[0]), testroom_r6(eye[1]), testroom_r6(eye[2])],
+                             "target": [testroom_r6(target[0]), testroom_r6(target[1]),
+                                        testroom_r6(target[2])],
+                             "distance": testroom_r6(cam[0]), "pitch": testroom_r6(cam[1]),
+                             "rotation": testroom_r6(cam[2]), "height": testroom_r6(cam[3])},
             },
             "captures": [],
         }
@@ -1498,7 +1499,7 @@ class E07Window(object):
         if self.mode != "replay" or self.finalized:
             return
         self.finalized = True
-        failed = e07_finalize(self, self.sequence, None)
+        failed = testroom_finalize(self, self.sequence, None)
         if failed:
             raise RuntimeError("3C: scenario assertions failed: %s" % ", ".join(failed))
 
@@ -1522,7 +1523,7 @@ class E07Window(object):
             self.dispatched_tick = []
             self.dropped_tick = []
             if tick < self.seq_count:
-                dispatched, dropped = e07_dispatch(
+                dispatched, dropped = testroom_dispatch(
                     self.sequence["ticks"][tick].get("commands", []))
                 self.dispatched_tick = dispatched
                 self.dropped_tick = dropped
@@ -1532,7 +1533,7 @@ class E07Window(object):
                     if command[0] in ("mouse_move", "mouse_left_down", "mouse_left_up"):
                         mx, my = wndMgr.GetMousePosition()
                         self.pointer = (int(mx), int(my))
-        elif E07_TICKS > 0 and tick >= E07_TICKS:
+        elif TESTROOM_TICKS > 0 and tick >= TESTROOM_TICKS:
             # bounded interactive smoke: exit one frame after the last render
             self.exit_requested = True
             self.exit_reason = "ticks"
@@ -1546,7 +1547,7 @@ class E07Window(object):
         dt = self.step_dt()
         attempted, applied = self.update_actor(dt)
         self.update_camera(dt)
-        eye, target, cam = e07_render(self, tick)
+        eye, target, cam = testroom_render(self, tick)
         self.updates += 1
         self.log_tick(tick, dt, attempted, applied, eye, target, cam)
         rec = None
@@ -1559,22 +1560,22 @@ class E07Window(object):
                 rec["captures"].append({"id": str(entry["id"]), "name": str(entry["name"])})
                 self.capture_log.append({"tick": tick, "id": str(entry["id"]),
                                          "name": str(entry["name"])})
-        elif E07_SHOT and E07_TICKS > 0 and tick == E07_TICKS - 1:
+        elif TESTROOM_SHOT and TESTROOM_TICKS > 0 and tick == TESTROOM_TICKS - 1:
             # interactive smoke capture: manual path only, HUD included
-            app.Screenshot(str(E07_SHOT))
+            app.Screenshot(str(TESTROOM_SHOT))
             self.captures += 1
 
 
 # --- Stage B: named assertions and the deterministic trace ----------------
 
-E07_TOL_POS = 0.01           # units, float32 world matrix vs submitted
-E07_TOL_YAW = 0.05           # degrees, matrix-derived yaw vs submitted
-E07_TOL_CAM = CAM_TOLERANCE  # units
-E07_TOL_TIME = 0.002         # seconds, GetLocalTime offset
-E07_ENGINE_TIME_OFFSET = 1.0 / 60.0
+TESTROOM_TOL_POS = 0.01           # units, float32 world matrix vs submitted
+TESTROOM_TOL_YAW = 0.05           # degrees, matrix-derived yaw vs submitted
+TESTROOM_TOL_CAM = CAM_TOLERANCE  # units
+TESTROOM_TOL_TIME = 0.002         # seconds, GetLocalTime offset
+TESTROOM_ENGINE_TIME_OFFSET = 1.0 / 60.0
 
 
-def e07_edge_list(commands):
+def testroom_edge_list(commands):
     """Dispatcher side of the observation: the edges a tick must deliver."""
     edges = []
     for command in commands:
@@ -1592,7 +1593,7 @@ def e07_edge_list(commands):
     return edges
 
 
-def e07_finalize(window, sequence, error):
+def testroom_finalize(window, sequence, error):
     """Evaluate the run invariants and write $RUN_DIR/state/<scenario>.json.
 
     Every expected value below is a rule of the documented contract (pinned
@@ -1608,9 +1609,9 @@ def e07_finalize(window, sequence, error):
         assertions.append({"name": name, "expected": expected, "actual": actual,
                            "tolerance": tolerance, "pass": bool(passed)})
 
-    add("framebuffer_dims", [E07_SCREEN_W, E07_SCREEN_H],
+    add("framebuffer_dims", [TESTROOM_SCREEN_W, TESTROOM_SCREEN_H],
         [int(window.framebuffer[0]), int(window.framebuffer[1])], 0,
-        list(window.framebuffer) == [E07_SCREEN_W, E07_SCREEN_H])
+        list(window.framebuffer) == [TESTROOM_SCREEN_W, TESTROOM_SCREEN_H])
 
     # camera: the visible target lags the actor by one frame (D5), the eye and
     # the distance/pitch/rotation/height are the tuple submitted this tick
@@ -1624,37 +1625,37 @@ def e07_finalize(window, sequence, error):
             prev = ticks[index - 1]["actor"]
             want_lag = (prev["x"], prev["y"])
         lag = rec["camera"]["lagged_target"]
-        if (abs(lag[0] - want_lag[0]) > E07_TOL_POS
-                or abs(lag[1] - want_lag[1]) > E07_TOL_POS):
+        if (abs(lag[0] - want_lag[0]) > TESTROOM_TOL_POS
+                or abs(lag[1] - want_lag[1]) > TESTROOM_TOL_POS):
             lag_bad.append(rec["index"])
         obs = rec["camera"]["observed"]
         sub = rec["camera"]["requested"]
         want_tgt = (lag[0], lag[1], CAM_LOOK_HEIGHT)
-        want_eye = e07_camera_expected(want_tgt, sub["distance"], sub["pitch"],
+        want_eye = testroom_camera_expected(want_tgt, sub["distance"], sub["pitch"],
                                        sub["rotation"])
         problems = []
         for axis, label in ((0, "x"), (1, "y"), (2, "z")):
-            if abs(obs["target"][axis] - want_tgt[axis]) > E07_TOL_CAM:
+            if abs(obs["target"][axis] - want_tgt[axis]) > TESTROOM_TOL_CAM:
                 problems.append("target." + label)
-            if abs(obs["eye"][axis] - want_eye[axis]) > E07_TOL_CAM:
+            if abs(obs["eye"][axis] - want_eye[axis]) > TESTROOM_TOL_CAM:
                 problems.append("eye." + label)
-        if abs(obs["distance"] - sub["distance"]) > E07_TOL_CAM:
+        if abs(obs["distance"] - sub["distance"]) > TESTROOM_TOL_CAM:
             problems.append("distance")
-        if abs(obs["pitch"] - sub["pitch"]) > E07_TOL_CAM:
+        if abs(obs["pitch"] - sub["pitch"]) > TESTROOM_TOL_CAM:
             problems.append("pitch")
-        if abs(e07_angle_delta(obs["rotation"] - sub["rotation"])) > E07_TOL_CAM:
+        if abs(testroom_angle_delta(obs["rotation"] - sub["rotation"])) > TESTROOM_TOL_CAM:
             problems.append("rotation")
-        if abs(obs["height"] - CAM_LOOK_HEIGHT) > E07_TOL_CAM:
+        if abs(obs["height"] - CAM_LOOK_HEIGHT) > TESTROOM_TOL_CAM:
             problems.append("height")
         if problems:
             cam_bad.append({"tick": rec["index"], "problems": problems})
     add("camera_lag_target",
         {"target": "actor position of the previous tick (one frame lag)"},
-        {"bad_ticks": lag_bad}, E07_TOL_POS, not lag_bad)
+        {"bad_ticks": lag_bad}, TESTROOM_TOL_POS, not lag_bad)
     add("camera_readback",
         {"eye": "from the lagged target and the submitted distance/pitch/rotation",
          "height": CAM_LOOK_HEIGHT},
-        {"checked": len(ticks), "mismatched": cam_bad}, E07_TOL_CAM, not cam_bad)
+        {"checked": len(ticks), "mismatched": cam_bad}, TESTROOM_TOL_CAM, not cam_bad)
 
     # actor transform: the engine world matrix must hold what the scene submitted
     tr_bad = []
@@ -1667,9 +1668,9 @@ def e07_finalize(window, sequence, error):
         act = rec["actor"]
         problems = []
         for axis in ("x", "y", "z"):
-            if abs(tr[axis] - act[axis]) > E07_TOL_POS:
+            if abs(tr[axis] - act[axis]) > TESTROOM_TOL_POS:
                 problems.append(axis)
-        if abs(e07_angle_delta(tr["yaw"] - act["yaw"])) > E07_TOL_YAW:
+        if abs(testroom_angle_delta(tr["yaw"] - act["yaw"])) > TESTROOM_TOL_YAW:
             problems.append("yaw")
         if problems:
             tr_bad.append({"tick": rec["index"], "problems": problems})
@@ -1677,13 +1678,13 @@ def e07_finalize(window, sequence, error):
         {"supported_ticks": len(ticks), "position": "submitted x/y/z",
          "yaw": "submitted yaw"},
         {"supported_ticks": supported, "mismatched": tr_bad},
-        {"position": E07_TOL_POS, "yaw": E07_TOL_YAW},
+        {"position": TESTROOM_TOL_POS, "yaw": TESTROOM_TOL_YAW},
         supported == len(ticks) and not tr_bad)
 
     # input seam: every dispatched edge must be observed exactly once, in order
     edge_bad = []
     for rec in ticks:
-        want = e07_edge_list(rec["dispatched"])
+        want = testroom_edge_list(rec["dispatched"])
         if rec["observed"] != want:
             edge_bad.append({"tick": rec["index"], "dispatched": want,
                              "observed": rec["observed"]})
@@ -1700,25 +1701,25 @@ def e07_finalize(window, sequence, error):
     offsets = {}
     prev_time = -1.0
     for rec in ticks:
-        want_time = (rec["index"] + 1) * E07_TICK_DT
+        want_time = (rec["index"] + 1) * TESTROOM_TICK_DT
         if (abs(rec["clip"]["requested_time"] - want_time) > 1e-5
                 or rec["clip"]["requested_time"] <= prev_time):
             time_bad.append(rec["index"])
         prev_time = rec["clip"]["requested_time"]
         offset = rec["clip"]["observed_offset"]
-        offsets[e07_r6(offset)] = offsets.get(e07_r6(offset), 0) + 1
-        if offset < E07_ENGINE_TIME_OFFSET - 0.006 or offset > E07_ENGINE_TIME_OFFSET + 0.025:
+        offsets[testroom_r6(offset)] = offsets.get(testroom_r6(offset), 0) + 1
+        if offset < TESTROOM_ENGINE_TIME_OFFSET - 0.006 or offset > TESTROOM_ENGINE_TIME_OFFSET + 0.025:
             offset_bad.append({"tick": rec["index"], "offset": offset})
     add("local_time_progression",
         "requested_time == (tick+1)/30, strictly increasing across clip switches",
         {"bad_ticks": time_bad}, 1e-5, not time_bad)
     add("local_time_offset",
-        {"engine_step": round(E07_ENGINE_TIME_OFFSET, 2),
+        {"engine_step": round(TESTROOM_ENGINE_TIME_OFFSET, 2),
          "rule": "observed - requested is one engine frame (10 ms resolution)"},
         {"offsets": offsets, "bad_ticks": offset_bad}, 0.02, not offset_bad)
 
     # movement: no attempt without a movement key held, clip follows the key set
-    move_keys = E07_MOVE_KEYS
+    move_keys = TESTROOM_MOVE_KEYS
     idle_bad = []
     clip_bad = []
     for rec in ticks:
@@ -1751,7 +1752,7 @@ def e07_finalize(window, sequence, error):
         if (x < ax0 + h - 1e-6 or x > ax1 - h + 1e-6
                 or y < ay0 + h - 1e-6 or y > ay1 - h + 1e-6):
             pen_bad.append({"tick": rec["index"], "where": "arena"})
-        for pid, bx0, by0, bx1, by1 in E07_SOLIDS:
+        for pid, bx0, by0, bx1, by1 in TESTROOM_SOLIDS:
             if (x + h > bx0 + 1e-6 and x - h < bx1 - 1e-6
                     and y + h > by0 + 1e-6 and y - h < by1 - 1e-6):
                 pen_bad.append({"tick": rec["index"], "solid": pid})
@@ -1762,7 +1763,7 @@ def e07_finalize(window, sequence, error):
             contact_bad.append(rec["index"])
     add("no_penetration",
         {"footprint_half": h, "arena": [ax0, ay0, ax1, ay1],
-         "solids": [s[0] for s in E07_SOLIDS]},
+         "solids": [s[0] for s in TESTROOM_SOLIDS]},
         {"violations": pen_bad}, 1e-6, not pen_bad)
     add("contacts_match_clamping",
         {"contacts": "non-empty exactly when applied < attempted"},
@@ -1807,15 +1808,15 @@ def e07_finalize(window, sequence, error):
         reason = window.exit_reason or "unknown"
 
     doc = {
-        "schema": E07_TRACE_SCHEMA,
+        "schema": TESTROOM_TRACE_SCHEMA,
         "scenario": window.scenario,
         "sequence": {"id": window.sequence_meta.get("id", ""),
                      "sha256": window.sequence_meta.get("sha256", ""),
                      "bytes": window.sequence_meta.get("bytes", 0)},
-        "dt": round(E07_TICK_DT, 9),
+        "dt": round(TESTROOM_TICK_DT, 9),
         "framebuffer": [int(window.framebuffer[0]), int(window.framebuffer[1])],
         "mode": window.mode,
-        "negative_control": {"break": E07_BREAK, "mutate": E07_MUTATE},
+        "negative_control": {"break": TESTROOM_BREAK, "mutate": TESTROOM_MUTATE},
         "counts": {"ticks": len(ticks), "sequence_ticks": seq_ticks,
                    "updates": window.updates, "renders": window.renders,
                    "captures": window.captures,
@@ -1826,7 +1827,7 @@ def e07_finalize(window, sequence, error):
         "assertions": assertions,
         "exit": {"reason": reason, "failed": failed, "error": error},
     }
-    state_dir = os.path.join(E07_RUN_DIR, E07_STATE_DIR)
+    state_dir = os.path.join(TESTROOM_RUN_DIR, TESTROOM_STATE_DIR)
     if not os.path.isdir(state_dir):
         os.makedirs(state_dir)
     path = os.path.join(state_dir, window.scenario + ".json")
@@ -1845,14 +1846,14 @@ def e07_finalize(window, sequence, error):
     return failed
 
 
-def e07_run(mode):
+def testroom_run(mode):
     if mode not in ("interactive", "replay"):
-        raise RuntimeError("3C: unknown OPENMT2_E07_MODE %r" % (mode,))
+        raise RuntimeError("3C: unknown OPENMT2_TESTROOM_MODE %r" % (mode,))
     sequence = None
     if mode == "replay":
-        sequence = e07_read_sequence(E07_SEQUENCE)
-    app.Create("OpenMT2 Testroom 3C", E07_SCREEN_W, E07_SCREEN_H, 1)
-    wndMgr.SetScreenSize(E07_SCREEN_W, E07_SCREEN_H)
+        sequence = testroom_read_sequence(TESTROOM_SEQUENCE)
+    app.Create("OpenMT2 Testroom 3C", TESTROOM_SCREEN_W, TESTROOM_SCREEN_H, 1)
+    wndMgr.SetScreenSize(TESTROOM_SCREEN_W, TESTROOM_SCREEN_H)
     thing = grpThing.Generate(ACTOR_MODEL)
     if thing is None:
         raise RuntimeError("3C: the actor model %s did not load" % ACTOR_MODEL)
@@ -1865,16 +1866,16 @@ def e07_run(mode):
     print("3C init mode=%s actor=%s motions=%s props=%d solids=%d bounds=%s "
           "framebuffer=%dx%d screen=%s window=%s"
           % (mode, ACTOR_MODEL, ",".join(str(k) for k, _f in ACTOR_MOTION),
-             len(E07_PROPS), len(E07_SOLIDS), str(ARENA_LIMIT),
-             E07_SCREEN_W, E07_SCREEN_H, str(screen), str(win)))
-    if screen != (E07_SCREEN_W, E07_SCREEN_H):
+             len(TESTROOM_PROPS), len(TESTROOM_SOLIDS), str(ARENA_LIMIT),
+             TESTROOM_SCREEN_W, TESTROOM_SCREEN_H, str(screen), str(win)))
+    if screen != (TESTROOM_SCREEN_W, TESTROOM_SCREEN_H):
         raise RuntimeError("3C: wndMgr screen size %s is not %dx%d"
-                           % (str(screen), E07_SCREEN_W, E07_SCREEN_H))
-    if win != (E07_SCREEN_W, E07_SCREEN_H):
+                           % (str(screen), TESTROOM_SCREEN_W, TESTROOM_SCREEN_H))
+    if win != (TESTROOM_SCREEN_W, TESTROOM_SCREEN_H):
         raise RuntimeError("3C: window size %s is not %dx%d"
-                           % (str(win), E07_SCREEN_W, E07_SCREEN_H))
+                           % (str(win), TESTROOM_SCREEN_W, TESTROOM_SCREEN_H))
     if mode == "interactive":
-        e07_hud_init()
+        testroom_hud_init()
     # first camera submission before the loop so tick 0 already renders with it
     app.SetCenterPosition(0.0, 0.0, 0.0)
     app.SetCamera(window.cam_distance, window.cam_pitch, window.cam_rotation,
@@ -1886,7 +1887,7 @@ def e07_run(mode):
             # the failure is part of the trace: write the partial run with the
             # error and the assertions evaluated so far, then let it propagate
             try:
-                e07_finalize(window, sequence,
+                testroom_finalize(window, sequence,
                              "%s: %s" % (exc.__class__.__name__, exc))
             except Exception:
                 traceback.print_exc(file=sys.stdout)
@@ -1896,7 +1897,7 @@ def e07_run(mode):
           "key_events=%d drag_events=%d focus_lost=%d reason=%s pos=(%.3f,%.3f) "
           "yaw=%.3f clip=%d t=%.4f cam=(%.3f,%.3f,%.3f)"
           % (mode, window.tick, window.renders, window.updates, window.captures,
-             E07_DISPATCH[0], window.key_events, window.drag_events,
+             TESTROOM_DISPATCH[0], window.key_events, window.drag_events,
              window.focus_lost, window.exit_reason, window.x, window.y, window.yaw,
              window.motion_key if window.motion_key is not None else -1,
              window.anim_time, window.cam_distance, window.cam_pitch,
@@ -1904,7 +1905,7 @@ def e07_run(mode):
 
 
 # ===========================================================================
-# P3-1/R10 step 1: native 3C witness (OPENMT2_E07_MODE=native).
+# P3-1/R10 step 1: native 3C witness (OPENMT2_TESTROOM_MODE=native).
 #
 # The same synthetic actor GR2 files, but the actor is a real client race
 # instance (chrmgr/chr/player) on the client's own movement path:
@@ -1936,7 +1937,7 @@ NATIVE_SEQUENCE_SCHEMA = "e07-native-replay-1"
 # `counts.renders_unowned` counts drawn frames that no update owned (they must
 # be 0).  Schema 1/2/3 traces stay valid read-only input for the archived
 # evidence (schema 4 is required for a fresh run/accept).
-NATIVE_TRACE_SCHEMA = "e07-native-trace-4"
+NATIVE_TRACE_SCHEMA = "testroom-native-trace-4"
 NATIVE_VID = 1
 NATIVE_BONE = "Bip01_body"
 NATIVE_SPAWN = (20000, 20000, 0)
@@ -2064,11 +2065,11 @@ class NativeInputAdapter(object):
 def native_read_sequence(name):
     if not name:
         raise RuntimeError("native: OPENMT2_E07_SEQUENCE is empty")
-    if not E07_RUN_DIR:
+    if not TESTROOM_RUN_DIR:
         raise RuntimeError("native: OPENMT2_TESTROOM_RUN_DIR is empty")
     if "/" in name or ".." in name or not name.endswith(".json"):
         raise RuntimeError("native: bad sequence name %r" % (name,))
-    path = os.path.join(E07_RUN_DIR, "pack", "testroom", "sequences", name)
+    path = os.path.join(TESTROOM_RUN_DIR, "pack", "testroom", "sequences", name)
     if not os.path.isfile(path):
         raise RuntimeError("native: sequence not found: %s" % path)
     handle = open(path, "rb")
@@ -2802,7 +2803,7 @@ def native_finalize(window):
         "assertions": assertions,
         "exit": {"reason": window.exit_reason, "failed": failed},
     }
-    state_dir = os.path.join(E07_RUN_DIR, E07_STATE_DIR)
+    state_dir = os.path.join(TESTROOM_RUN_DIR, TESTROOM_STATE_DIR)
     if not os.path.isdir(state_dir):
         os.makedirs(state_dir)
     path = os.path.join(state_dir, window.scenario + ".json")
@@ -3193,7 +3194,7 @@ def native_map_finalize(window):
         "assertions": assertions,
         "exit": {"reason": window.exit_reason, "failed": failed},
     }
-    state_dir = os.path.join(E07_RUN_DIR, E07_STATE_DIR)
+    state_dir = os.path.join(TESTROOM_RUN_DIR, TESTROOM_STATE_DIR)
     if not os.path.isdir(state_dir):
         os.makedirs(state_dir)
     path = os.path.join(state_dir, window.scenario + ".json")
@@ -3298,7 +3299,7 @@ def native_boot_actor(spawn, on_created=None):
 
 
 def native_run():
-    seq_name = E07_SEQUENCE
+    seq_name = TESTROOM_SEQUENCE
     sequence, meta = native_read_sequence(seq_name)
     spawn_cfg = sequence.get("actor", {}).get("spawn", list(NATIVE_SPAWN))
     spawn = (float(spawn_cfg[0]), float(spawn_cfg[1]),
@@ -3402,7 +3403,7 @@ class NativeLiveScene(object):
         self.quit = False
         self.exit_requested = False
         self.exit_reason = "window"
-        self.shot_tick = E07_TICKS - 1 if (E07_SHOT and E07_TICKS > 0) else None
+        self.shot_tick = TESTROOM_TICKS - 1 if (TESTROOM_SHOT and TESTROOM_TICKS > 0) else None
         self.shot_taken = False
         self.captures_requested = 1 if self.shot_tick is not None else 0
         self.framebuffer = (NATIVE_SCREEN_W, NATIVE_SCREEN_H)
@@ -3457,7 +3458,7 @@ class NativeLiveScene(object):
             self.input.clear()
             self.input.sync()
             return
-        if E07_TICKS > 0 and self.tick >= E07_TICKS:
+        if TESTROOM_TICKS > 0 and self.tick >= TESTROOM_TICKS:
             self.exit_requested = True
             self.exit_reason = "ticks"
             self.input.clear()
@@ -3477,7 +3478,7 @@ class NativeLiveScene(object):
                 self.cam_pitch = CAM_PITCH_MIN
             elif self.cam_pitch > CAM_PITCH_MAX:
                 self.cam_pitch = CAM_PITCH_MAX
-            self.cam_rotation = e07_wrap_angle(self.cam_rotation)
+            self.cam_rotation = testroom_wrap_angle(self.cam_rotation)
             app.SetCamera(self.cam_distance, self.cam_pitch, self.cam_rotation,
                           self.cam_look_height)
         app.UpdateGame()
@@ -3489,7 +3490,7 @@ class NativeLiveScene(object):
         native_render_scene()
         if (self.shot_tick is not None and not self.shot_taken
                 and self.shot_tick <= self.tick - 1):
-            app.Screenshot(str(E07_SHOT))
+            app.Screenshot(str(TESTROOM_SHOT))
             self.shot_taken = True
             self.captures += 1
         if self.exit_requested:
@@ -3497,7 +3498,7 @@ class NativeLiveScene(object):
 
 
 def native_interactive_run():
-    """OPENMT2_E07_MODE=native-interactive: live native 3C scene on the
+    """OPENMT2_TESTROOM_MODE=native-interactive: live native 3C scene on the
     synthetic map with native movement/camera (WASD/arrows, mouse drag orbit,
     Esc quit; no run modifier: Shift is not on the native DIK route)."""
     map_name = os.environ.get("OPENMT2_E07_MAP", NATIVE_LIVE_MAP)
@@ -3525,7 +3526,7 @@ def native_interactive_run():
             raise RuntimeError("native live: window size %s is not %dx%d"
                                % (str(win), NATIVE_SCREEN_W, NATIVE_SCREEN_H))
         print("NATIVE live actor=%d map=%s spawn=%s ticks=%d shot=%s"
-              % (NATIVE_VID, map_name, str(spawn), E07_TICKS, E07_SHOT or "-"))
+              % (NATIVE_VID, map_name, str(spawn), TESTROOM_TICKS, TESTROOM_SHOT or "-"))
         app.Loop()
     finally:
         guard.release(scene)
@@ -3666,18 +3667,38 @@ def native_probe():
     app.Exit()
 
 
-E07_MODE = os.environ.get("OPENMT2_E07_MODE", "")
+def testroom_mode():
+    """Entry mode of the pack script.
 
-if E07_MODE:
+    OPENMT2_TESTROOM_MODE is the current name; OPENMT2_E07_MODE is the
+    deprecated alias (accepted with a one-line warning on stderr).  An empty
+    string means the legacy single-scenario E06 mode.
+    """
+    mode = os.environ.get("OPENMT2_TESTROOM_MODE", "")
+    if mode:
+        return mode
+    legacy = os.environ.get("OPENMT2_E07_MODE", "")
+    if legacy:
+        try:
+            sys.stderr.write("testroom: OPENMT2_E07_MODE is a deprecated alias"
+                             " of OPENMT2_TESTROOM_MODE" + chr(10))
+        except Exception:
+            pass
+    return legacy
+
+
+TESTROOM_MODE = testroom_mode()
+
+if TESTROOM_MODE:
     try:
-        if E07_MODE == "native":
+        if TESTROOM_MODE == "native":
             native_run()
-        elif E07_MODE == "native-interactive":
+        elif TESTROOM_MODE == "native-interactive":
             native_interactive_run()
-        elif E07_MODE == "native-probe":
+        elif TESTROOM_MODE == "native-probe":
             native_probe()
         else:
-            e07_run(E07_MODE)
+            testroom_run(TESTROOM_MODE)
     except Exception:
         # the client's Traceback() helper only prints string exceptions, so a
         # RuntimeError from the scene would otherwise be reported as an empty

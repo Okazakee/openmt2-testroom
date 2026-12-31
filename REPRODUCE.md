@@ -3,7 +3,7 @@
 This repository is the harness side of the permanent offline testroom: the
 synthetic scenario pack, the golden-image driver, the negative-control
 selftests (`selftest`, `selftest-c3`), the headless CI scripts, the interactive
-3C launcher (`run_testroom_3c.sh`, `--native`, `--replay`, `--ticks`) and the
+3C launcher (`run_testroom.sh`, `--native`, `--replay`, `--ticks`) and the
 sixteen golden PNGs (nine E06 + four E07 3C + three native opt-in), plus the
 four P3-2a fixture goldens (`fx_multimaterial`, `fx_alpha_test`,
 `fx_alpha_blend`, `fx_lighting`) and the two P3-2b fixture goldens
@@ -71,7 +71,7 @@ frozen `872496f5c0da167df1c8024de1dd05ccc913fef6fb1d0dd4f9f5cb674bf58fcb` on
 all three backends; failed check IDs exactly `clip_time_advances`,
 `pose_advances`, `locomotion_with_clip`, `scene_assertions` (scene failed:
 the three animation assertions); actor/camera/clock/edges/motion identical.
-`e06_ci.sh` refuses (exit 2) a native run without `--frozen-clip-negative`
+`testroom_ci.sh` refuses (exit 2) a native run without `--frozen-clip-negative`
 (exercised). Schema-3 S3c traces stay readable via `archive-check` (0
 problems) and are refused fresh; their non-render fields and assertion values
 are identical to the S3d schema-4 traces (only `renders`,
@@ -82,9 +82,9 @@ attributes, snapshots unchanged; env probe now fork+exec, VT/FF cases).
 Goldens 16/16 `sha256sum -c` OK and untouched; `ci/pack.SHA256SUMS` 47 entries
 OK (only `testroom.py` hash changed).
 
-Rollback (defaults stay legacy): do not pass `--native` to `run_testroom_3c.sh`
+Rollback (defaults stay legacy): do not pass `--native` to `run_testroom.sh`
 (legacy interactive default) and keep the default 13-scenario suite
-(`ci/e06_ci.sh` / headless wrapper without `--scenarios`); the canonical
+(`ci/testroom_ci.sh` / headless wrapper without `--scenarios`); the canonical
 `builds/client-*` binaries are untouched, and the S3c tuple (`ce1e866` harness,
 `73f19c2` client) remains a valid previous pin if the S3d binaries are dropped.
 No data migration is involved.
@@ -180,7 +180,7 @@ both files and the wrapper and the 3C launcher verify it before launch.
 The driver's default run dir is a unique directory per invocation,
 `$ROOT/test-results/e06-run-<YYYYMMDDTHHMMSSZ>-<pid>/` (created on demand; the
 embedded stdlib stays at the stable `$ROOT/test-results/e06-run/lib_real`).
-`E06_RUN_DIR` overrides it unchanged, so two concurrent or consecutive default
+`TESTROOM_RUN_DIR` overrides it unchanged, so two concurrent or consecutive default
 invocations never share a run dir.
 
 ## 3. Sources at the tested revisions
@@ -255,16 +255,16 @@ and refuses a missing or stale image (recipe key = sha256(Dockerfile + lock)):
 ```bash
 cd "$ROOT/projects/e06-testroom"
 bash ci/build_headless_image.sh            # online: snapshot.debian.org + base digest
-# or another tag: export E06_HEADLESS_IMAGE=my-headless:local
+# or another tag: export TESTROOM_HEADLESS_IMAGE=my-headless:local
 
 for label in gl vk gles; do
-  OPENMT2_ROOT="$ROOT" bash ci/e06_ci_headless.sh "$label"
+  OPENMT2_ROOT="$ROOT" bash ci/testroom_ci_headless.sh "$label"
 done
 ```
 
 With the E07 tuple the default selection is 13 scenarios and the defaults above
-are the E06 ones: those three commands then need the `E06_BUILD`,
-`E06_RUN_DIR` and `E06_GOLDEN_DIR` overrides shown in §8, otherwise the
+are the E06 ones: those three commands then need the `TESTROOM_BUILD`,
+`TESTROOM_RUN_DIR` and `TESTROOM_GOLDEN_DIR` overrides shown in §8, otherwise the
 preflight aborts with `no golden for 'c3_move'`.
 
 `env.txt` records the derived image ID, recipe key, base digest, snapshot date,
@@ -282,7 +282,7 @@ by digest plus the full apt/build dependency closure or a local snapshot
 mirror; the snapshot sources themselves require network. A rebuild never
 refreshes goldens.
 
-`ci/e06_ci_headless.sh` runs `docker run --rm --user $(id -u):$(id -g)
+`ci/testroom_ci_headless.sh` runs `docker run --rm --user $(id -u):$(id -g)
 --network none --read-only --tmpfs /tmp -v "$ROOT:/workspace/openmt2:ro"`
 plus explicit read-write bind mounts for the run dir and the artifact staging
 dir only, under Docker's default seccomp profile. The workspace is mounted at
@@ -291,14 +291,14 @@ one `map_path` translates argv, env and mounts. It canonicalizes the host paths
 and refuses broad roots, paths overlapping a read-only tree (builds, pack,
 harness, runtime, stdlib, goldens) and overlapping run/artifact aliases with
 exit 2. `OPENMT2_ROOT` selects the workspace (runtime/defaults) and
-`E06_HARNESS` the harness used for invocation and as the pack source. It
+`TESTROOM_HARNESS` the harness used for invocation and as the pack source. It
 starts `Xvfb :99 -screen 0 1024x768x24 -nolisten tcp -ac` (container tmpfs
 only), sets `DISPLAY=:99`, unsets `WAYLAND_DISPLAY`, runs
 `ci/isolation_probe.py` (the boundary proof: only `lo`, DNS/UDP/TCP to the
 outside fail, no listener, X socket on the private tmpfs) and `ci/ro_probe.py`
 (EROFS on workspace, harness, pack, goldens, build, runtime, stdlib, `/etc`,
 `/usr/lib`; writable run dir, HOME, `/tmp`, artifacts), then runs
-`ci/e06_ci.sh --no-unshare` (selftest + 13 scenarios: 9 E06 + 4 E07 3C, 39 runs
+`ci/testroom_ci.sh --no-unshare` (selftest + 13 scenarios: 9 E06 + 4 E07 3C, 39 runs
 across the three backends; no `unshare -rn`
 inside the container, no `seccomp=unconfined`). `HOME`, `XDG_CACHE_HOME` and
 config writes live in the tmpfs and `PYTHONDONTWRITEBYTECODE=1` is set. The
@@ -307,7 +307,7 @@ Artifacts (`--artifacts DIR`) are written into a fresh per-invocation staging
 directory and verified by `ci/verify_export.sh` (run id in `env.txt` + full
 `SHA256SUMS` including `result.json`) before publication; a failed
 verification exits 2, a verified bundle keeps the test exit status (1 on
-failure). Expected end of each log: `e06_ci: OK label=<label>`.
+failure). Expected end of each log: `testroom_ci: OK label=<label>`.
 
 Expected similarities (golden tolerance 2 per channel, minimum similarity
 99.5 %, exact pixel samples ±1 LSB):
@@ -348,8 +348,8 @@ a self-contained evidence bundle.
   branch heads; the three test binaries built from them are bit-identical to
   the sha256 values in the table.
 - Headless image built from this repository's
-  `ci/devkit-headless.Dockerfile`; `e06_ci_headless.sh gl|vk|gles` on a fresh
-  workspace → `e06_ci: OK` ×3, selftest rc=0, 9/9 `ok=True` each, similarities
+  `ci/devkit-headless.Dockerfile`; `testroom_ci_headless.sh gl|vk|gles` on a fresh
+  workspace → `testroom_ci: OK` ×3, selftest rc=0, 9/9 `ok=True` each, similarities
   as in the table above.
 - The nine E06 PNGs in `goldens/` are the original accepted captures (1024x768
   RGB), not regenerated; the four E07 3C goldens (`c3_move.png`,
@@ -391,22 +391,22 @@ E07_TICKS=14 E07_SHOT=scene_interactive.tga \
   bash <evidence>/scripts/e07_scene_xvfb.sh gl interactive "$HARNESS" "$RUN"
 # replay mode: fixed 1/30 s tick, captures per the sequence schedule
 bash <evidence>/scripts/e07_scene_xvfb.sh gl replay "$HARNESS" "$RUN2" \
-  OPENMT2_E07_SEQUENCE=e07_smoke.json
+  OPENMT2_E07_SEQUENCE=testroom_smoke.json
 ```
 
 Manual run on a real session (the only interactive path; needs the owner at the
 laptop and is the only open closure item):
 
 ```bash
-./run_testroom_3c.sh                       # GL, interactive, HUD legend
-./run_testroom_3c.sh --backend vk          # VK
-./run_testroom_3c.sh --backend gles        # GLES
-./run_testroom_3c.sh --replay e07_smoke.json
+./run_testroom.sh                       # GL, interactive, HUD legend
+./run_testroom.sh --backend vk          # VK
+./run_testroom.sh --backend gles        # GLES
+./run_testroom.sh --replay testroom_smoke.json
 ```
 
 By default each launch stages a unique run directory per invocation
 (`$OPENMT2_ROOT/test-results/e07-3c-<mode>-<YYYYMMDDTHHMMSSZ>-<pid>`);
-`--run-dir DIR` (or `E07_RUN_DIR`) selects an explicit one. Two consecutive
+`--run-dir DIR` (or `TESTROOM_RUN_DIR`) selects an explicit one. Two consecutive
 default launches never share a run dir; with an explicit run dir a pre-existing
 `captures/<name>.tga` is still refused by the client (exit 3).
 
@@ -424,7 +424,7 @@ Manual desktop checklist (GL, GLES, VK windows):
   clock binding):
 
   ```bash
-  ./run_testroom_3c.sh --native --backend gl \
+  ./run_testroom.sh --native --backend gl \
     --build <laptop pinned GL binary> --runtime <laptop devkit runtime> \
     --stdlib <laptop lib_real>
   # same for --backend vk / --backend gles with the matching binary
@@ -511,7 +511,7 @@ python3 tools/make_lighting_gr2.py [--check]
 
 Their four opt-in scenarios (`fx_multimaterial`, `fx_alpha_test`,
 `fx_alpha_blend`, `fx_lighting`) are not in the default 13-scenario selection;
-run them explicitly (`python3 e06_testroom.py run fx_multimaterial ...`). The
+run them explicitly (`python3 testroom_driver.py run fx_multimaterial ...`). The
 goldens were promoted through the same stage/promote flow (accept stages
 `<run_dir>/golden-candidates`; `promote --approved <manifest sha256>` publishes
 them, manifest sha recorded in the P3-2a report).
@@ -519,14 +519,14 @@ them, manifest sha recorded in the P3-2a report).
 The four automated scenarios run in the normal CI selection (13 scenarios per
 backend; driver inside the pinned headless image with a private Xvfb). The
 wrapper defaults are still the E06 ones (`SCENARIOS` of
-`ci/e06_ci.sh`, `builds/client-{dotnet-scripting,vk,gles}` and
+`ci/testroom_ci.sh`, `builds/client-{dotnet-scripting,vk,gles}` and
 `test-results/e06-golden` with the nine E06 PNGs), and the canonical E06
 binaries have no `grpThing.GetPosition/GetRotation`, so the 13-scenario
-selection **requires** the overrides below: `E06_BUILD` (an E07 build),
-`E06_RUN_DIR` and `E06_GOLDEN_DIR=<harness>/goldens` (all 21 goldens;
+selection **requires** the overrides below: `TESTROOM_BUILD` (an E07 build),
+`TESTROOM_RUN_DIR` and `TESTROOM_GOLDEN_DIR=<harness>/goldens` (all 21 goldens;
 the default selection uses 13 of them).
-Without `E06_GOLDEN_DIR` the run aborts in preflight with
-`no golden for 'c3_move'`; without `E06_BUILD` the c3 scenarios fail the
+Without `TESTROOM_GOLDEN_DIR` the run aborts in preflight with
+`no golden for 'c3_move'`; without `TESTROOM_BUILD` the c3 scenarios fail the
 `actor_transform_getter` assertion.
 
 Pinned one-shot recipe for the three native scenarios on the S3d worktree
@@ -542,15 +542,15 @@ output (`frozen_required=1`):
 ROOT="${OPENMT2_ROOT:-$HOME/openmt2}"
 HARNESS="$ROOT/worktrees/r10-s3d"
 for label in gl vk gles; do
-  E06_HARNESS="$HARNESS" \
-  E06_BUILD="$ROOT/work/phase3-p31/openmt2-s3d-$label" \
-  E06_GOLDEN_DIR="$HARNESS/goldens" \
-  E06_RUN_DIR="$ROOT/test-results/<run>-$label" \
-    bash "$HARNESS/ci/e06_ci_headless.sh" "$label" --run-only \
+  TESTROOM_HARNESS="$HARNESS" \
+  TESTROOM_BUILD="$ROOT/work/phase3-p31/openmt2-s3d-$label" \
+  TESTROOM_GOLDEN_DIR="$HARNESS/goldens" \
+  TESTROOM_RUN_DIR="$ROOT/test-results/<run>-$label" \
+    bash "$HARNESS/ci/testroom_ci_headless.sh" "$label" --run-only \
       --frozen-clip-negative \
       --scenarios "c3_native_move c3_native_map c3_native_map_open"
 done
-# or directly: python3 "$HARNESS/e06_testroom.py" frozen-clip-negative c3_native_move
+# or directly: python3 "$HARNESS/testroom_driver.py" frozen-clip-negative c3_native_move
 ```
 
 Pack manifest modes: `pack/testroom/manifest` (`version = 1`) carries the
@@ -559,13 +559,13 @@ mode: the driver refuses a scenario whose sequence is not listed or whose
 sha256 does not match `ci/pack.SHA256SUMS`. Older manifests from before the
 replay sequences (no `sequences` line, or a subset) are refused by the replay
 driver; add the sequence name to the manifest and the checksum entry in the
-same commit as the JSON. The single-scenario E06 mode (`OPENMT2_E07_MODE`
+same commit as the JSON. The single-scenario E06 mode (`OPENMT2_TESTROOM_MODE`
 unset) does not read the sequences line. Native trace schema is
-`e07-native-trace-4` (schema 3 plus per-tick render ownership: `renders` on
+`testroom-native-trace-4` (schema 3 plus per-tick render ownership: `renders` on
 every row with exactly 1 in fixed-step, `counts.renders_unowned` 0). A fresh
 native run/accept REQUIRES schema 4; schema-1/2/3 traces are refused for
 fresh execution and are read only through the explicit archive path
-`python3 e06_testroom.py archive-check <native-scenario> <trace.json> [...]`
+`python3 testroom_driver.py archive-check <native-scenario> <trace.json> [...]`
 (the archived schema-1/2/3 traces predate the ownership field and cannot be
 fresh-validated). The runtime gate enforces: per-tick render ownership
 (`render_ownership_per_tick`, omitted or duplicate renders fail, capture
@@ -580,7 +580,7 @@ scoped to the native child process (`OPENMT2_TESTROOM_FIXED_STEP=1`, plus
 selftest-only `OPENMT2_TESTROOM_RENDER_FAULT` /
 `OPENMT2_E07_FAIL_AFTER_CREATE` injections); the driver strips every control
 from the parent environment before spawning any legacy E06/E07 child, and
-`run_testroom_3c.sh` unsets them. The client parses both flags explicitly
+`run_testroom.sh` unsets them. The client parses both flags explicitly
 (only `1`/`true`/`yes`/`on`, case-insensitive, ASCII whitespace trimmed -
 including VT and FF as in Python `str.strip()` - are ON;
 unset/empty/whitespace/`0`/`false`/unknown are OFF) and latches them at
@@ -603,8 +603,8 @@ Frozen-clip negative (required promotion step, real client): the positive
 `scene_assertions`; actor/camera/engine clock/key edges/motion identity are
 identical to the positive run (actor state preserved) and the frozen run is
 red (exit 3, golden not matched). Selected with `--frozen-clip-negative` on
-`ci/e06_ci.sh` / `ci/e06_ci_headless.sh` (mandatory with native scenarios) or
-directly with `e06_testroom.py frozen-clip-negative c3_native_move`.
+`ci/testroom_ci.sh` / `ci/testroom_ci_headless.sh` (mandatory with native scenarios) or
+directly with `testroom_driver.py frozen-clip-negative c3_native_move`.
 
 Accept scope (N-07): `accept` is legacy-only, fixture-only or native-only;
 duplicate scenario names in one invocation are refused (exit 2); a native
@@ -615,7 +615,7 @@ unique scenario keys, full pair) are written under
 `<run_dir>/golden-candidates/` and the golden directory is not touched. The
 P3-2a fixture accept is STAGE-ONLY with the same manifest/promotion contract
 and no wall pair (`schema e06-fixture-golden-stage-1`). Promotion is explicit
-from the reviewed manifest: `python3 e06_testroom.py promote <manifest.json>
+from the reviewed manifest: `python3 testroom_driver.py promote <manifest.json>
 --approved <manifest sha256>`. It refuses a digest mismatch, duplicate keys,
 a missing pair, staged bytes that changed since staging and non-PNG/wrong
 size candidates (all verified by re-reading and decoding the STAGED bytes),
@@ -639,22 +639,22 @@ HARNESS="${HARNESS:-$ROOT/projects/e06-testroom}"
 ART="${ART:-$ROOT/test-results/e07-artifacts}"
 FAIL=0
 for label in gl vk gles; do
-  OPENMT2_ROOT="$ROOT" E06_HARNESS="$HARNESS" \
-    E06_BUILD="$ROOT/builds/e07-$label/openmt2" \
-    E06_RUN_DIR="$ROOT/test-results/e07-$label" \
-    E06_GOLDEN_DIR="$HARNESS/goldens" \
-    bash "$HARNESS/ci/e06_ci_headless.sh" "$label" \
+  OPENMT2_ROOT="$ROOT" TESTROOM_HARNESS="$HARNESS" \
+    TESTROOM_BUILD="$ROOT/builds/e07-$label/openmt2" \
+    TESTROOM_RUN_DIR="$ROOT/test-results/e07-$label" \
+    TESTROOM_GOLDEN_DIR="$HARNESS/goldens" \
+    bash "$HARNESS/ci/testroom_ci_headless.sh" "$label" \
       --artifacts "$ART/$label" || FAIL=1
 done
 [ "$FAIL" = 0 ] && echo "39/39 OK" || { echo "FAILED: see $ART/*/driver.log"; false; }
 # expected: 13/13 per backend (39/39), each log ends with
-# "e06_ci: OK label=<label>"; the bundle carries state/<scenario>.json
+# "testroom_ci: OK label=<label>"; the bundle carries state/<scenario>.json
 # (the D6 trace) next to frames/ and logs/
 ```
 
-The same 13 names also run through the plain `ci/e06_ci.sh` from a real display
-session, with the same three overrides (`E06_BUILD`, `E06_RUN_DIR`,
-`E06_GOLDEN_DIR`).
+The same 13 names also run through the plain `ci/testroom_ci.sh` from a real display
+session, with the same three overrides (`TESTROOM_BUILD`, `TESTROOM_RUN_DIR`,
+`TESTROOM_GOLDEN_DIR`).
 
 The 3C suite alone and its negative controls (driver wrapper:
 `<gl|vk|gles> <harness> <run_dir> [args]`; the `<evidence>` scripts are the
@@ -671,7 +671,7 @@ bash <evidence>/scripts/e07b2_c3_xvfb.sh gl "$HARNESS" "$RUN2" selftest-c3
 # schedule, render-ownership gate, duplicate capture ticks, stage manifest /
 # approval / promote journal rollback and rollback-failure, env scoping,
 # teardown failure injection, render-fault real-client probe, native probe)
-# run inside `selftest`; the frozen-clip regression is `e06_testroom.py
+# run inside `selftest`; the frozen-clip regression is `testroom_driver.py
 # frozen-clip-negative c3_native_move` (see the native section above).
 ```
 

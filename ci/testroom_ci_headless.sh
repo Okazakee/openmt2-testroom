@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# e06_ci_headless.sh — E06 M4 headless CI (owner option B: Xvfb in the devkit).
+# testroom_ci_headless.sh — E06 M4 headless CI (owner option B: Xvfb in the devkit).
 #
 # From the laptop host (one backend, own container, offline):
-#   bash projects/e06-testroom/ci/e06_ci_headless.sh <gl|vk|gles> [e06_ci.sh options...]
-#   e.g. e06_ci_headless.sh vk --artifacts ~/openmt2/evidence-out
+#   bash projects/e06-testroom/ci/testroom_ci_headless.sh <gl|vk|gles> [testroom_ci.sh options...]
+#   e.g. testroom_ci_headless.sh vk --artifacts ~/openmt2/evidence-out
 #
 # Outer mode (host): builds the local derived image openmt2-devkit-headless:local
 # from ci/devkit-headless.Dockerfile if it is missing (never pushed), then runs
-# this same script inside the container (E06_HEADLESS_INNER=1) as the host
+# this same script inside the container (TESTROOM_HEADLESS_INNER=1) as the host
 # uid:gid. The workspace is mounted at the neutral container root CROOT
 # (/workspace/openmt2, independent of the host user and OPENMT2_ROOT); one
 # path map (map_path) translates argv, env and mounts. Container isolation and
@@ -29,7 +29,7 @@
 # (/ /home /tmp $HOME $ROOT ...), paths overlapping a read-only tree (builds,
 # projects, harness, pack, goldens, stdlib, runtime) and overlapping run/artifact
 # aliases are refused with exit 2 before docker runs.
-# OPENMT2_ROOT selects the workspace (runtime/defaults) and E06_HARNESS selects
+# OPENMT2_ROOT selects the workspace (runtime/defaults) and TESTROOM_HARNESS selects
 # the harness used both for invocation and as the pack source.
 # Artifact export (--artifacts DIR): the container writes into a fresh
 # per-invocation staging directory; after the run ci/verify_export.sh checks
@@ -39,7 +39,7 @@
 # pre-existing files in DIR can never make a lost export look green. A test
 # failure keeps its exit status (1) when the bundle verified.
 # Inside the container `unshare -rn` is not permitted under the default seccomp
-# profile and is not needed: headless mode passes --no-unshare to e06_ci.sh and
+# profile and is not needed: headless mode passes --no-unshare to testroom_ci.sh and
 # the offline claim rests on --network none, proved by ci/isolation_probe.py
 # (only lo, DNS/UDP/TCP fail, no listener, X socket on the private tmpfs);
 # ci/ro_probe.py proves EROFS on the read-only trees and write access to the
@@ -47,7 +47,7 @@
 # Only the container this script creates (unique name) is ever removed.
 #
 # Inner mode (inside the container):
-#   - maps the label to E06_BUILD and E06_RUN_DIR:
+#   - maps the label to TESTROOM_BUILD and TESTROOM_RUN_DIR:
 #       gl   -> builds/client-dotnet-scripting/openmt2  test-results/e06-m4-gl-headless
 #       vk   -> builds/client-vk/openmt2                test-results/e06-m4-vk-headless
 #       gles -> builds/client-gles/openmt2              test-results/e06-m4-gles-headless
@@ -59,35 +59,46 @@
 #     the client's normal initialisation (no client code change). `-ac` is
 #     container-only: it is never copied to a host display launcher.
 #   - runs ci/isolation_probe.py and ci/ro_probe.py (fail closed, exit 2)
-#   - runs ci/e06_ci.sh --label <label> --no-unshare [options] (selftest + 13
+#   - runs ci/testroom_ci.sh --label <label> --no-unshare [options] (selftest + 13
 #     scenarios: 9 E06 + 4 E07 3C; 39 runs across the three backends)
 #   - stops Xvfb and waits; writes <run_dir>/headless_meta.txt and, if
 #     --artifacts DIR was given, adds xvfb.log and the "--- headless ---" block
 #     to env.txt and refreshes SHA256SUMS
 #   - default stdlib inside the container: /usr/local/lib/python2.7 (satisfies
-#     CheckPythonLibraryFilenames; override with E06_STDLIB)
+#     CheckPythonLibraryFilenames; override with TESTROOM_STDLIB)
 #
-# Env knobs: E06_HEADLESS_IMAGE (default openmt2-devkit-headless:local),
-#            E06_XVFB_DISPLAY (:99), E06_XVFB_SCREEN (1024x768x24),
-#            E06_STDLIB, E06_RUN_DIR, E06_BUILD, E06_GOLDEN_DIR, E06_TIMEOUT,
-#            E06_HARNESS, E06_RUNTIME, OPENMT2_ROOT.
-# CTest / caller overrides (E06_BUILD, E06_RUN_DIR, E06_GOLDEN_DIR, E06_STDLIB,
-# E06_TIMEOUT, E06_HARNESS, E06_RUNTIME) are forwarded into the container with
+# Env knobs: TESTROOM_HEADLESS_IMAGE (default openmt2-devkit-headless:local),
+#            TESTROOM_XVFB_DISPLAY (:99), TESTROOM_XVFB_SCREEN (1024x768x24),
+#            TESTROOM_STDLIB, TESTROOM_RUN_DIR, TESTROOM_BUILD, TESTROOM_GOLDEN_DIR, TESTROOM_TIMEOUT,
+#            TESTROOM_HARNESS, TESTROOM_RUNTIME, OPENMT2_ROOT.
+# CTest / caller overrides (TESTROOM_BUILD, TESTROOM_RUN_DIR, TESTROOM_GOLDEN_DIR, TESTROOM_STDLIB,
+# TESTROOM_TIMEOUT, TESTROOM_HARNESS, TESTROOM_RUNTIME) are forwarded into the container with
 # their paths mapped. (For CTest: cmake -DE06_TESTROOM_HEADLESS=ON
 # -DE06_TESTROOM_HARNESS=<harness>; E06_TESTROOM_* become these variables.)
 set -uo pipefail
 
 CI_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
+# Historical E06_* knobs are accepted as deprecated aliases of TESTROOM_*.
+for _knob in HARNESS GOLDEN_DIR RUNTIME BUILD RUN_DIR STDLIB TIMEOUT \
+             HEADLESS_IMAGE HEADLESS_INNER RUN_ID XVFB_DISPLAY XVFB_SCREEN; do
+  _new="TESTROOM_$_knob"; _old="E06_$_knob"
+  if [ -z "${!_new:-}" ] && [ -n "${!_old:-}" ]; then
+    printf -v "$_new" '%s' "${!_old}"
+    export "$_new"
+    echo "testroom_ci_headless: $_old is a deprecated alias of $_new" >&2
+  fi
+done
+
 usage() {
   cat <<'EOF'
-usage: e06_ci_headless.sh <gl|vk|gles> [e06_ci.sh options...]
-  e.g. e06_ci_headless.sh vk --artifacts <dir>
-       e06_ci_headless.sh gl --run-only --scenarios "clear ui_2d"
+usage: testroom_ci_headless.sh <gl|vk|gles> [testroom_ci.sh options...]
+  e.g. testroom_ci_headless.sh vk --artifacts <dir>
+       testroom_ci_headless.sh gl --run-only --scenarios "clear ui_2d"
 EOF
 }
 
-die() { echo "e06_ci_headless: $*" >&2; exit 2; }
+die() { echo "testroom_ci_headless: $*" >&2; exit 2; }
 canon() { realpath -m -- "$1"; }
 # is_inside child parent: true when child == parent or child is under parent
 is_inside() {
@@ -102,15 +113,15 @@ case "$label" in
   gl|vk|gles) ;;
   -h|--help) usage; exit 0 ;;
   "") usage >&2; exit 2 ;;
-  *) echo "e06_ci_headless: unknown backend label '$label' (expected gl|vk|gles)" >&2
+  *) echo "testroom_ci_headless: unknown backend label '$label' (expected gl|vk|gles)" >&2
      usage >&2; exit 2 ;;
 esac
 shift
 
 # ---- outer mode: host -> docker -------------------------------------------
-if [ "${E06_HEADLESS_INNER:-}" != 1 ]; then
+if [ "${TESTROOM_HEADLESS_INNER:-}" != 1 ]; then
   ROOT=$(canon "${OPENMT2_ROOT:-$HOME/openmt2}")
-  IMAGE=${E06_HEADLESS_IMAGE:-openmt2-devkit-headless:local}
+  IMAGE=${TESTROOM_HEADLESS_IMAGE:-openmt2-devkit-headless:local}
   DOCKERFILE=$CI_DIR/devkit-headless.Dockerfile
   command -v docker >/dev/null 2>&1 || die "docker not found"
   [ -d "$ROOT/projects/e06-testroom" ] || die "openmt2 workspace not found at $ROOT"
@@ -128,21 +139,21 @@ if [ "${E06_HEADLESS_INNER:-}" != 1 ]; then
   done
 
   CROOT=/workspace/openmt2
-  HARNESS=$(canon "${E06_HARNESS:-$ROOT/projects/e06-testroom}")
-  RUNTIME=$(canon "${E06_RUNTIME:-$ROOT/builds/devkit-dist/runtime}")
-  GOLDEN_DIR=$(canon "${E06_GOLDEN_DIR:-$ROOT/test-results/e06-golden}")
-  # E06_STDLIB defaults to the in-image CPython 2.7 stdlib; a host path is only
-  # mounted when the caller explicitly set E06_STDLIB (it must exist on the
+  HARNESS=$(canon "${TESTROOM_HARNESS:-$ROOT/projects/e06-testroom}")
+  RUNTIME=$(canon "${TESTROOM_RUNTIME:-$ROOT/builds/devkit-dist/runtime}")
+  GOLDEN_DIR=$(canon "${TESTROOM_GOLDEN_DIR:-$ROOT/test-results/e06-golden}")
+  # TESTROOM_STDLIB defaults to the in-image CPython 2.7 stdlib; a host path is only
+  # mounted when the caller explicitly set TESTROOM_STDLIB (it must exist on the
   # host).  Never forward the image-internal default as a host bind: the host
   # does not have it and Docker would create an empty directory over it.
-  STDLIB=${E06_STDLIB:-}
+  STDLIB=${TESTROOM_STDLIB:-}
   if [ -n "$STDLIB" ]; then
     STDLIB=$(canon "$STDLIB")
-    [ -e "$STDLIB" ] || die "E06_STDLIB=$STDLIB does not exist on the host"
+    [ -e "$STDLIB" ] || die "TESTROOM_STDLIB=$STDLIB does not exist on the host"
   fi
-  [ -d "$HARNESS" ] || die "harness not found: $HARNESS (set E06_HARNESS)"
-  [ -d "$RUNTIME" ] || die "runtime libs not found: $RUNTIME (set E06_RUNTIME)"
-  [ -d "$GOLDEN_DIR" ] || die "golden dir not found: $GOLDEN_DIR (set E06_GOLDEN_DIR)"
+  [ -d "$HARNESS" ] || die "harness not found: $HARNESS (set TESTROOM_HARNESS)"
+  [ -d "$RUNTIME" ] || die "runtime libs not found: $RUNTIME (set TESTROOM_RUNTIME)"
+  [ -d "$GOLDEN_DIR" ] || die "golden dir not found: $GOLDEN_DIR (set TESTROOM_GOLDEN_DIR)"
   case "$label" in
     gl)   def_build=$ROOT/builds/client-dotnet-scripting/openmt2
           def_run=$ROOT/test-results/e06-m4-gl-headless ;;
@@ -151,8 +162,8 @@ if [ "${E06_HEADLESS_INNER:-}" != 1 ]; then
     gles) def_build=$ROOT/builds/client-gles/openmt2
           def_run=$ROOT/test-results/e06-m4-gles-headless ;;
   esac
-  BUILD=$(canon "${E06_BUILD:-$def_build}")
-  RUN_DIR=$(canon "${E06_RUN_DIR:-$def_run}")
+  BUILD=$(canon "${TESTROOM_BUILD:-$def_build}")
+  RUN_DIR=$(canon "${TESTROOM_RUN_DIR:-$def_run}")
 
   # Read-only trees that must never be exposed through a writable leaf.
   PROTECTED=("$ROOT/builds" "$ROOT/projects" "$ROOT/forks" "$ROOT/worktrees" "$ROOT/upstream"
@@ -178,7 +189,7 @@ if [ "${E06_HEADLESS_INNER:-}" != 1 ]; then
     printf '%s\n' "$w"
   }
 
-  RUN_DIR=$(validate_writable "$RUN_DIR" E06_RUN_DIR) || exit 2
+  RUN_DIR=$(validate_writable "$RUN_DIR" TESTROOM_RUN_DIR) || exit 2
   if [ -n "$ART" ]; then
     ART=$(validate_writable "$ART" --artifacts) || exit 2
     if is_inside "$RUN_DIR" "$ART" || is_inside "$ART" "$RUN_DIR"; then
@@ -190,7 +201,7 @@ if [ "${E06_HEADLESS_INNER:-}" != 1 ]; then
     for w in "$RUN_DIR" "$ART"; do
       [ -n "$w" ] || continue
       if is_inside "$STDLIB" "$w"; then
-        die "E06_STDLIB=$STDLIB is inside the writable leaf $w; move it out or protect it separately"
+        die "TESTROOM_STDLIB=$STDLIB is inside the writable leaf $w; move it out or protect it separately"
       fi
     done
   fi
@@ -224,9 +235,9 @@ if [ "${E06_HEADLESS_INNER:-}" != 1 ]; then
     esac
   }
 
-  export E06_HARNESS="$HARNESS" E06_GOLDEN_DIR="$GOLDEN_DIR" \
-         E06_RUNTIME="$RUNTIME" E06_BUILD="$BUILD" E06_RUN_DIR="$RUN_DIR"
-  if [ -n "$STDLIB" ]; then export E06_STDLIB="$STDLIB"; else unset E06_STDLIB; fi
+  export TESTROOM_HARNESS="$HARNESS" TESTROOM_GOLDEN_DIR="$GOLDEN_DIR" \
+         TESTROOM_RUNTIME="$RUNTIME" TESTROOM_BUILD="$BUILD" TESTROOM_RUN_DIR="$RUN_DIR"
+  if [ -n "$STDLIB" ]; then export TESTROOM_STDLIB="$STDLIB"; else unset TESTROOM_STDLIB; fi
   env_args=()
   # the workspace is read-only; only the explicit rw leaves are writable
   mount_args=(-v "$ROOT:$CROOT:ro")
@@ -258,19 +269,19 @@ if [ "${E06_HEADLESS_INNER:-}" != 1 ]; then
     fi
     env_args+=(-e "$var=$cpath")
   }
-  forward_path_env E06_HARNESS dir ro
-  forward_path_env E06_GOLDEN_DIR dir ro
-  if [ -n "$STDLIB" ]; then forward_path_env E06_STDLIB dir ro; fi
-  forward_path_env E06_RUNTIME dir ro
-  forward_path_env E06_BUILD file ro
-  forward_path_env E06_RUN_DIR dir rw
-  if [ -n "${E06_TIMEOUT:-}" ]; then env_args+=(-e "E06_TIMEOUT=$E06_TIMEOUT"); fi
+  forward_path_env TESTROOM_HARNESS dir ro
+  forward_path_env TESTROOM_GOLDEN_DIR dir ro
+  if [ -n "$STDLIB" ]; then forward_path_env TESTROOM_STDLIB dir ro; fi
+  forward_path_env TESTROOM_RUNTIME dir ro
+  forward_path_env TESTROOM_BUILD file ro
+  forward_path_env TESTROOM_RUN_DIR dir rw
+  if [ -n "${TESTROOM_TIMEOUT:-}" ]; then env_args+=(-e "TESTROOM_TIMEOUT=$TESTROOM_TIMEOUT"); fi
   # N-08: OPENMT2_TESTROOM_FIXED_STEP / OPENMT2_TESTROOM_MUTATE are NOT
   # forwarded from the caller environment: they are native-scenario scoped and
   # set explicitly by the driver only on the native child process (fixed-step
   # on every native run, mutation only in the frozen-clip-negative regression,
   # selected with --frozen-clip-negative).  Legacy E06/E07 runs never inherit
-  # them.  S3d: e06_ci.sh REFUSES (exit 2) any run that selects a c3_native_*
+  # them.  S3d: testroom_ci.sh REFUSES (exit 2) any run that selects a c3_native_*
   # scenario without --frozen-clip-negative: the real frozen-clip negative is a
   # required promotion step and the gate summary records frozen_required=1.
 
@@ -303,74 +314,74 @@ if [ "${E06_HEADLESS_INNER:-}" != 1 ]; then
     -e XDG_CACHE_HOME=/tmp/e06-cache \
     -e PYTHONDONTWRITEBYTECODE=1 \
     -e OPENMT2_ROOT="$CROOT" \
-    -e E06_RUN_ID="$RUN_ID" \
-    -e E06_HEADLESS_INNER=1 \
-    -e E06_HEADLESS_IMAGE="$IMAGE" \
-    -e E07_RECIPE_KEY="$RECIPE_KEY" \
-    -e E07_IMAGE_ID="$IMAGE_ID" \
-    -e E07_IMAGE_REPO_DIGEST="$IMAGE_REPO_DIGEST" \
-    -e E07_BASE_DIGEST="$BASE_DIGEST" \
-    -e E07_SNAPSHOT_DATE="$SNAPSHOT_DATE" \
+    -e TESTROOM_RUN_ID="$RUN_ID" \
+    -e TESTROOM_HEADLESS_INNER=1 \
+    -e TESTROOM_HEADLESS_IMAGE="$IMAGE" \
+    -e TESTROOM_RECIPE_KEY="$RECIPE_KEY" \
+    -e TESTROOM_IMAGE_ID="$IMAGE_ID" \
+    -e TESTROOM_IMAGE_REPO_DIGEST="$IMAGE_REPO_DIGEST" \
+    -e TESTROOM_BASE_DIGEST="$BASE_DIGEST" \
+    -e TESTROOM_SNAPSHOT_DATE="$SNAPSHOT_DATE" \
     "${env_args[@]}" \
     --entrypoint bash \
     "$IMAGE" \
-    "$CHARNESS/ci/e06_ci_headless.sh" "$label" "${args[@]}"
+    "$CHARNESS/ci/testroom_ci_headless.sh" "$label" "${args[@]}"
   rc=$?
 
   if [ -n "$ART_STAGE" ]; then
     verify_mode=--require-result
     case " ${args[*]} " in *" --selftest-only "*) verify_mode=--no-result ;; esac
     if ! bash "$CI_DIR/verify_export.sh" "$ART_STAGE" "$RUN_ID" "$verify_mode"; then
-      echo "e06_ci_headless: exported bundle failed verification (run_id=$RUN_ID); staged files kept at $ART_STAGE" >&2
+      echo "testroom_ci_headless: exported bundle failed verification (run_id=$RUN_ID); staged files kept at $ART_STAGE" >&2
       exit 2
     fi
-    cp -a "$ART_STAGE"/. "$ART"/ || { echo "e06_ci_headless: publishing $ART_STAGE to $ART failed" >&2; exit 2; }
+    cp -a "$ART_STAGE"/. "$ART"/ || { echo "testroom_ci_headless: publishing $ART_STAGE to $ART failed" >&2; exit 2; }
     rm -rf -- "$ART_STAGE"
-    echo "e06_ci_headless: artifacts verified and published to $ART (run_id=$RUN_ID)"
+    echo "testroom_ci_headless: artifacts verified and published to $ART (run_id=$RUN_ID)"
   fi
   exit "$rc"
 fi
 
 # ---- inner mode: inside the headless devkit container ---------------------
-# E06_BUILD / E06_RUN_DIR / E06_GOLDEN_DIR / E06_STDLIB / E06_TIMEOUT /
-# E06_HARNESS / E06_RUNTIME come from the outer mode (already mapped); only
+# TESTROOM_BUILD / TESTROOM_RUN_DIR / TESTROOM_GOLDEN_DIR / TESTROOM_STDLIB / TESTROOM_TIMEOUT /
+# TESTROOM_HARNESS / TESTROOM_RUNTIME come from the outer mode (already mapped); only
 # unset values default, so a manual in-container run still works.
 ROOT=${OPENMT2_ROOT:-$HOME/openmt2}
 export OPENMT2_ROOT="$ROOT"
-export E06_HARNESS="${E06_HARNESS:-$ROOT/projects/e06-testroom}"
-export E06_GOLDEN_DIR="${E06_GOLDEN_DIR:-$ROOT/test-results/e06-golden}"
-export E06_STDLIB="${E06_STDLIB:-/usr/local/lib/python2.7}"
-export E06_RUNTIME="${E06_RUNTIME:-$ROOT/builds/devkit-dist/runtime}"
-HARNESS_CI="$E06_HARNESS/ci"
+export TESTROOM_HARNESS="${TESTROOM_HARNESS:-$ROOT/projects/e06-testroom}"
+export TESTROOM_GOLDEN_DIR="${TESTROOM_GOLDEN_DIR:-$ROOT/test-results/e06-golden}"
+export TESTROOM_STDLIB="${TESTROOM_STDLIB:-/usr/local/lib/python2.7}"
+export TESTROOM_RUNTIME="${TESTROOM_RUNTIME:-$ROOT/builds/devkit-dist/runtime}"
+HARNESS_CI="$TESTROOM_HARNESS/ci"
 
 case "$label" in
   gl)
-    export E06_BUILD="${E06_BUILD:-$ROOT/builds/client-dotnet-scripting/openmt2}"
-    export E06_RUN_DIR="${E06_RUN_DIR:-$ROOT/test-results/e06-m4-gl-headless}"
+    export TESTROOM_BUILD="${TESTROOM_BUILD:-$ROOT/builds/client-dotnet-scripting/openmt2}"
+    export TESTROOM_RUN_DIR="${TESTROOM_RUN_DIR:-$ROOT/test-results/e06-m4-gl-headless}"
     ;;
   vk)
-    export E06_BUILD="${E06_BUILD:-$ROOT/builds/client-vk/openmt2}"
-    export E06_RUN_DIR="${E06_RUN_DIR:-$ROOT/test-results/e06-m4-vk-headless}"
+    export TESTROOM_BUILD="${TESTROOM_BUILD:-$ROOT/builds/client-vk/openmt2}"
+    export TESTROOM_RUN_DIR="${TESTROOM_RUN_DIR:-$ROOT/test-results/e06-m4-vk-headless}"
     export VK_LOADER_DRIVERS_SELECT="${VK_LOADER_DRIVERS_SELECT:-lvp_icd*}"
     export VK_INSTANCE_LAYERS="${VK_INSTANCE_LAYERS:-VK_LAYER_KHRONOS_validation}"
     ;;
   gles)
-    export E06_BUILD="${E06_BUILD:-$ROOT/builds/client-gles/openmt2}"
-    export E06_RUN_DIR="${E06_RUN_DIR:-$ROOT/test-results/e06-m4-gles-headless}"
+    export TESTROOM_BUILD="${TESTROOM_BUILD:-$ROOT/builds/client-gles/openmt2}"
+    export TESTROOM_RUN_DIR="${TESTROOM_RUN_DIR:-$ROOT/test-results/e06-m4-gles-headless}"
     export LIBGL_ALWAYS_SOFTWARE="${LIBGL_ALWAYS_SOFTWARE:-1}"
     export GALLIUM_DRIVER="${GALLIUM_DRIVER:-llvmpipe}"
     ;;
 esac
 
 # HOME/XDG/cache live in the private tmpfs (the workspace and rootfs are ro)
-mkdir -p "$HOME" "${XDG_CACHE_HOME:-/tmp/e06-cache}" "$E06_RUN_DIR" 2>/dev/null || true
+mkdir -p "$HOME" "${XDG_CACHE_HOME:-/tmp/e06-cache}" "$TESTROOM_RUN_DIR" 2>/dev/null || true
 
 # Xvfb: own display, local socket only (no TCP listener), access control off.
 # The socket is on the container's private /tmp tmpfs; -ac is never used on a
 # host display (see README).
-DISPLAY_NUM=${E06_XVFB_DISPLAY:-:99}
-SCREEN=${E06_XVFB_SCREEN:-1024x768x24}
-XVFB_LOG="$E06_RUN_DIR/xvfb.log"
+DISPLAY_NUM=${TESTROOM_XVFB_DISPLAY:-:99}
+SCREEN=${TESTROOM_XVFB_SCREEN:-1024x768x24}
+XVFB_LOG="$TESTROOM_RUN_DIR/xvfb.log"
 mkdir -p /tmp/.X11-unix 2>/dev/null || true
 Xvfb "$DISPLAY_NUM" -screen 0 "$SCREEN" -nolisten tcp -ac >"$XVFB_LOG" 2>&1 &
 XVFB_PID=$!
@@ -392,7 +403,7 @@ for _ in $(seq 1 100); do
   sleep 0.1
 done
 if [ "$ready" != 1 ]; then
-  echo "e06_ci_headless: Xvfb did not come up on $DISPLAY_NUM (see $XVFB_LOG)" >&2
+  echo "testroom_ci_headless: Xvfb did not come up on $DISPLAY_NUM (see $XVFB_LOG)" >&2
   cat "$XVFB_LOG" >&2 2>/dev/null || true
   exit 2
 fi
@@ -419,7 +430,7 @@ ISOLATION_LINE=
 if probe_out=$(python3 "$CI_DIR/isolation_probe.py" --display "$DISPLAY" 2>&1); then
   ISOLATION_LINE=$probe_out
 else
-  echo "e06_ci_headless: isolation probe failed - refusing to run" >&2
+  echo "testroom_ci_headless: isolation probe failed - refusing to run" >&2
   echo "$probe_out" >&2
   exit 2
 fi
@@ -436,21 +447,21 @@ if [ -n "$ART" ]; then mkdir -p "$ART" 2>/dev/null || true; fi
 
 # read-only proof (P2): every read-only tree must refuse a write with EROFS and
 # every writable leaf must accept one; fail closed before any test runs.
-ro_args=(--ro "workspace=$ROOT" --ro "harness=$E06_HARNESS" --ro "pack=$E06_HARNESS/pack"
-         --ro "goldens=$E06_GOLDEN_DIR" --ro "build=$E06_BUILD" --ro "runtime=$E06_RUNTIME"
-         --ro "stdlib=$E06_STDLIB" --ro "rootfs_etc=/etc" --ro "rootfs_usr=/usr/lib")
-rw_args=(--rw "run_dir=$E06_RUN_DIR" --rw "home=$HOME" --rw tmp=/tmp)
+ro_args=(--ro "workspace=$ROOT" --ro "harness=$TESTROOM_HARNESS" --ro "pack=$TESTROOM_HARNESS/pack"
+         --ro "goldens=$TESTROOM_GOLDEN_DIR" --ro "build=$TESTROOM_BUILD" --ro "runtime=$TESTROOM_RUNTIME"
+         --ro "stdlib=$TESTROOM_STDLIB" --ro "rootfs_etc=/etc" --ro "rootfs_usr=/usr/lib")
+rw_args=(--rw "run_dir=$TESTROOM_RUN_DIR" --rw "home=$HOME" --rw tmp=/tmp)
 if [ -n "$ART" ]; then rw_args+=(--rw "artifacts=$ART"); fi
 RO_LINE=
 if ro_out=$(python3 "$CI_DIR/ro_probe.py" "${ro_args[@]}" "${rw_args[@]}" 2>&1); then
   RO_LINE=$ro_out
 else
-  echo "e06_ci_headless: read-only proof failed - refusing to run" >&2
+  echo "testroom_ci_headless: read-only proof failed - refusing to run" >&2
   echo "$ro_out" >&2
   exit 2
 fi
 
-echo "== e06_ci_headless label=$label display=$DISPLAY xvfb_pid=$XVFB_PID offline=$offline_mode"
+echo "== testroom_ci_headless label=$label display=$DISPLAY xvfb_pid=$XVFB_PID offline=$offline_mode"
 
 # runtime/EGL/GL/GLES/Vulkan declaration probe (P4): NEEDED/ldd inventory of
 # the built binary, pinned package inventory, renderer/tool versions, effective
@@ -460,22 +471,22 @@ RUNTIME_LINE=
 if rp_out=$(CI_DIR="$CI_DIR" bash "$HARNESS_CI/runtime_probe.sh" 2>&1); then
   RUNTIME_LINE=$(printf '%s\n' "$rp_out" | grep -E '^runtime_probe: ' | tail -1)
 else
-  echo "e06_ci_headless: runtime probe failed - refusing to run" >&2
+  echo "testroom_ci_headless: runtime probe failed - refusing to run" >&2
   echo "$rp_out" >&2
   exit 2
 fi
 
-bash "$HARNESS_CI/e06_ci.sh" --label "$label" "${offline_args[@]}" "$@"
+bash "$HARNESS_CI/testroom_ci.sh" --label "$label" "${offline_args[@]}" "$@"
 rc=$?
 
 meta_block() {
-  echo "--- headless (e06_ci_headless.sh) ---"
-  echo "headless_image: ${E06_HEADLESS_IMAGE:-unknown}"
-  echo "headless_image_id: ${E07_IMAGE_ID:-unknown}"
-  echo "headless_image_repo_digest: ${E07_IMAGE_REPO_DIGEST:-<none: local build>}"
-  echo "headless_recipe_key: ${E07_RECIPE_KEY:-unknown}"
-  echo "headless_base_digest: ${E07_BASE_DIGEST:-unknown}"
-  echo "headless_snapshot_date: ${E07_SNAPSHOT_DATE:-unknown}"
+  echo "--- headless (testroom_ci_headless.sh) ---"
+  echo "headless_image: ${TESTROOM_HEADLESS_IMAGE:-unknown}"
+  echo "headless_image_id: ${TESTROOM_IMAGE_ID:-unknown}"
+  echo "headless_image_repo_digest: ${TESTROOM_IMAGE_REPO_DIGEST:-<none: local build>}"
+  echo "headless_recipe_key: ${TESTROOM_RECIPE_KEY:-unknown}"
+  echo "headless_base_digest: ${TESTROOM_BASE_DIGEST:-unknown}"
+  echo "headless_snapshot_date: ${TESTROOM_SNAPSHOT_DATE:-unknown}"
   echo "$RUNTIME_LINE"
   echo "headless_xvfb: $DISPLAY_NUM screen=$SCREEN -nolisten tcp -ac (container tmpfs only)"
   echo "headless_video: DISPLAY=$DISPLAY WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-<unset>} SDL_VIDEODRIVER=${SDL_VIDEODRIVER:-<unset>}"
@@ -493,10 +504,10 @@ meta_block() {
 
 # always keep the headless metadata next to the run (the run dir is a host
 # bind mount), and append it to the artifact env.txt when --artifacts was given
-meta_block > "$E06_RUN_DIR/headless_meta.txt" 2>&1 || true
+meta_block > "$TESTROOM_RUN_DIR/headless_meta.txt" 2>&1 || true
 if [ -n "$ART" ] && [ -d "$ART" ]; then
   [ -f "$XVFB_LOG" ] && cp -f "$XVFB_LOG" "$ART/xvfb.log"
-  [ -f "$E06_RUN_DIR/runtime_probe.txt" ] && cat "$E06_RUN_DIR/runtime_probe.txt" >> "$ART/env.txt"
+  [ -f "$TESTROOM_RUN_DIR/runtime_probe.txt" ] && cat "$TESTROOM_RUN_DIR/runtime_probe.txt" >> "$ART/env.txt"
   meta_block >> "$ART/env.txt"
   (cd "$ART" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS 2>/dev/null) || true
 fi

@@ -8,10 +8,10 @@ the captured frame against a golden and checks scenario-specific assertions.
 The consolidated testroom is one harness for 13 scenarios: the 9 E06 scenarios
 plus the 4 E07 3C scenarios (`c3_move`, `c3_camera`, `c3_anim`,
 `c3_interactive`), 13 per backend = 39 runs across GL/VK/GLES. The same
-repository carries the automated driver (`e06_testroom.py`
+repository carries the automated driver (`testroom_driver.py`
 `run`/`accept`/`selftest`/`selftest-c3`), the headless CI path
-(`ci/e06_ci_headless.sh` -> `ci/e06_ci.sh`) and the interactive 3C launcher
-(`run_testroom_3c.sh`, `--replay`, `--ticks`).
+(`ci/testroom_ci_headless.sh` -> `ci/testroom_ci.sh`) and the interactive 3C launcher
+(`run_testroom.sh`, `--replay`, `--ticks`).
 
 Repository: `Okazakee/openmt2-testroom` — harness, synthetic fixtures, goldens,
 CI scripts and reproduction instructions. The client and engine changes are on
@@ -30,17 +30,17 @@ commits and the reproduction procedure are in `REPRODUCE.md`.
 | `pack/testroom/fx_cutout.gr2`, `fx_cutout.msm` | P3-2a alpha-test actor: 2-bone actor-compatible cutout quad, material `BlendCutout` with two maps so the engine classifies it `TYPE_BLEND_PNT` and draws it through the actor opacity pass (real alpha-test state) |
 | `pack/testroom/fx_lit.gr2`, `fx_unlit.gr2` | P3-2a lighting fixture: the same `tile.tga` quad at x = -210 / +210 for the lit vs unlit comparison |
 | `pack/testroom/model.gr2`, `pack/testroom/anim_quad.gr2` | synthetic GR2 assets: static quad, animated quad (2-bone skeleton, position track) |
-| `pack/testroom/e07_actor.gr2`, `e07_actor_idle.gr2`, `e07_actor_move.gr2` | E07 3C actor: base model + two single-clip animations (keys 0 idle, 1 move), 2-bone skeleton, upright quad |
-| `pack/testroom/sequences/e07_smoke.json` | E07 replay hook smoke sequence |
+| `pack/testroom/actor.gr2`, `actor_idle.gr2`, `actor_move.gr2` | E07 3C actor: base model + two single-clip animations (keys 0 idle, 1 move), 2-bone skeleton, upright quad |
+| `pack/testroom/sequences/testroom_smoke.json` | E07 replay hook smoke sequence |
 | `pack/testroom/sequences/c3_{move,camera,anim,interactive}.json` | the four automated 3C scenarios (Stage B; read-only pack mount, listed in the manifest) |
 | `pack/testroom/sequences/c3_native_map.json`, `c3_native_map_open.json` | R10 step 2 native map witnesses: same input schedule, wall on (`map`) and wall off (`map_open`) |
 | `pack/testroom/map`, `pack/testroom/map_open` | generated one-tile outdoor maps (tile `000000`: `height.raw`, `attr.atr`, `tile.raw`, `water.wtr`, `shadowmap.raw`, `AreaProperty.txt`, `AreaData.txt`, `AreaAmbienceData.txt`, `environment.msenv`, `regen.txt`; plus `MapProperty.txt`, `Setting.txt`); `map_open` has the `ATTRIBUTE_BLOCK` strip removed |
 | `pack/testroom/textureset/testroom_texset.txt`, `pack/testroom/map_PROVENANCE.txt` | texture set referenced by `Setting.txt` (reuses `tile.tga`) and the fixture provenance note |
 | `tools/make_synthetic_gr2.py`, `tools/make_animated_gr2.py`, `tools/make_actor_gr2.py`, `tools/make_map_tile.py`, `tools/make_fixture_textures.py`, `tools/make_multimaterial_gr2.py`, `tools/make_cutout_actor.py`, `tools/make_lighting_gr2.py` | their generators (`--check` verifies the committed assets) |
 | `pack/testroom/fixtures_PROVENANCE.txt` | P3-2a fixture provenance note (original generated content, per-fixture purpose and generator) |
-| `e06_testroom.py` | the driver: `run` / `accept` / `selftest`, plus the four `c3_*` scenarios and `selftest-c3`; since Stage B2 the default `run` list is the 9 E06 + 4 c3 scenarios |
+| `testroom_driver.py` | the driver: `run` / `accept` / `selftest`, plus the four `c3_*` scenarios and `selftest-c3`; since Stage B2 the default `run` list is the 9 E06 + 4 c3 scenarios |
 | `run_testroom.sh` | thin wrapper: `run_testroom.sh run [scenario…]` |
-| `run_testroom_3c.sh` | E07 3C scene launcher: legacy interactive mode on the desktop (default), `--native` for the native 3C live scene, or `--replay <sequence>` |
+| `run_testroom.sh` | E07 3C scene launcher: legacy interactive mode on the desktop (default), `--native` for the native 3C live scene, or `--replay <sequence>` |
 | `goldens/<scenario>.png`, `goldens/SHA256SUMS` | the 22 accepted golden frames: the 9 E06 frames, the 4 E07 3C goldens (`c3_move`, `c3_camera`, `c3_anim`, `c3_interactive`), the 3 native opt-in goldens (`c3_native_move`, `c3_native_map`, `c3_native_map_open`), the 4 P3-2a fixture goldens (`fx_multimaterial`, `fx_alpha_test`, `fx_alpha_blend`, `fx_lighting`) and the two P3-2b fixture goldens (`fx_terrain`, `fx_font`; 1024x768 RGB), captured from the synthetic scenes. The default run selection is still the 13 non-native scenarios; the three native goldens and the six fixture goldens are compared only when those scenarios are named explicitly |
 | `ci/` | session and headless CI scripts plus the derived devkit Dockerfile |
 | `REPRODUCE.md` | tested revisions, build and run procedure on a fresh machine |
@@ -67,20 +67,20 @@ and the CI and launcher preflight verify every entry.
   demand) with `lib` (full CPython 2.7 stdlib, default
   `~/openmt2/test-results/e06-run/lib_real`), `runtime` (devkit shared libs),
   `openmt2`, `pack`, `frames/` and the `captures/` directory the client writes
-  the captured TGA into. `E06_RUN_DIR` overrides the default unchanged; the
+  the captured TGA into. `TESTROOM_RUN_DIR` overrides the default unchanged; the
   3C launcher defaults to `test-results/e07-3c-<mode>-<YYYYMMDDTHHMMSSZ>-<pid>`
-  and keeps `--run-dir` / `E07_RUN_DIR` overrides unchanged, so two concurrent
+  and keeps `--run-dir` / `TESTROOM_RUN_DIR` overrides unchanged, so two concurrent
   or consecutive default invocations never share a run directory.
 - Goldens in `~/openmt2/test-results/e06-golden/<scenario>.png`.
 
 ## Usage
 
 ```bash
-python3 e06_testroom.py run [scenario ...]      # run + compare (default: all 13 scenarios)
-python3 e06_testroom.py accept [scenario ...]   # legacy: write goldens; native: STAGE only (see "Accept scope")
-python3 e06_testroom.py promote <manifest.json> --approved <sha256>  # native: publish a reviewed stage manifest
-python3 e06_testroom.py selftest                # E06 negative controls
-python3 e06_testroom.py selftest-c3             # E07 3C negative controls
+python3 testroom_driver.py run [scenario ...]      # run + compare (default: all 13 scenarios)
+python3 testroom_driver.py accept [scenario ...]   # legacy: write goldens; native: STAGE only (see "Accept scope")
+python3 testroom_driver.py promote <manifest.json> --approved <sha256>  # native: publish a reviewed stage manifest
+python3 testroom_driver.py selftest                # E06 negative controls
+python3 testroom_driver.py selftest-c3             # E07 3C negative controls
 ```
 
 The default `run` list is the 9 E06 scenarios followed by the 4 E07 3C
@@ -89,7 +89,7 @@ per backend = 39 runs across GL/VK/GLES. Opt-in scenarios are never in the
 default list: the three native 3C witnesses (`c3_native_move`, `c3_native_map`,
 `c3_native_map_open`) and the six fixture scenarios (`fx_multimaterial`,
 `fx_alpha_test`, `fx_alpha_blend`, `fx_lighting`, `fx_terrain`, `fx_font`) run only when named
-explicitly (`python3 e06_testroom.py run fx_multimaterial ...`). `accept` is
+explicitly (`python3 testroom_driver.py run fx_multimaterial ...`). `accept` is
 never invoked by the CI scripts. Legacy `accept` writes a golden only after
 every assertion passes; native and P3-2a fixture `accept` are stage-only
 (candidates + verified manifest under `<run_dir>/golden-candidates`) and
@@ -129,9 +129,9 @@ Environment knobs:
 
 | Variable | Effect |
 |---|---|
-| `E06_RUN_DIR`, `E06_GOLDEN_DIR`, `E06_BUILD`, `E06_STDLIB`, `E06_TIMEOUT` | driver overrides (per-backend run dirs/goldens, build path, stdlib, timeout) |
+| `TESTROOM_RUN_DIR`, `TESTROOM_GOLDEN_DIR`, `TESTROOM_BUILD`, `TESTROOM_STDLIB`, `TESTROOM_TIMEOUT` | driver overrides (per-backend run dirs/goldens, build path, stdlib, timeout) |
 
-`E06_TIMEOUT` is the per-scenario wall-clock cap in seconds (default 120). The slowest
+`TESTROOM_TIMEOUT` is the per-scenario wall-clock cap in seconds (default 120). The slowest
 scenario is `c3_move` on the software backends (~7 s GL, ~26 s GLES, ~35-40 s Vulkan
 on the 4-core VM); a 40 s cap sat on the boundary under load.
 | `OPENMT2_TESTROOM_MUTATE=1` | scenario skips one bar / the text draw / the model / the motion control / the input dispatch: visual and state regression control |
@@ -228,7 +228,7 @@ run only when named explicitly.
 
 The same pack entry `pack/testroom/testroom.py` also carries the E07 3C
 (Character, Control, Camera) scene. Nothing of the E06 scenarios changes: with
-`OPENMT2_E07_MODE` unset the file behaves exactly as before (the E06 scenario
+`OPENMT2_TESTROOM_MODE` unset the file behaves exactly as before (the E06 scenario
 named by `OPENMT2_TESTROOM_SCENARIO`, 1024x786 request, `Screenshot(); Process();
 Exit()`).
 
@@ -236,8 +236,8 @@ Exit()`).
 
 | Variable | Effect |
 |---|---|
-| `OPENMT2_E07_MODE=interactive` | manual scene: real window, real input, real elapsed time clamped per tick, 2D HUD legend, Esc quits |
-| `OPENMT2_E07_MODE=replay` | the same scene driven by a committed sequence: fixed 1/30 s tick, no wall clock, no HUD, captures per the sequence schedule |
+| `OPENMT2_TESTROOM_MODE=interactive` | manual scene: real window, real input, real elapsed time clamped per tick, 2D HUD legend, Esc quits |
+| `OPENMT2_TESTROOM_MODE=replay` | the same scene driven by a committed sequence: fixed 1/30 s tick, no wall clock, no HUD, captures per the sequence schedule |
 | `OPENMT2_E07_SEQUENCE=<name>.json` | replay: the sequence file under `RUN_DIR/pack/testroom/sequences` (no `__file__` inference, no writable fallback, fail closed) |
 | `OPENMT2_E07_TICKS=<N>` | interactive smoke only: bound the loop to N ticks (unbounded when unset) |
 | `OPENMT2_E07_SHOT=<name>.tga` | interactive smoke only: capture on the last bounded tick |
@@ -245,15 +245,15 @@ Exit()`).
 Launch (manual, real session):
 
 ```bash
-./run_testroom_3c.sh                       # gl, interactive
-./run_testroom_3c.sh --backend vk          # or gles
-./run_testroom_3c.sh --replay e07_smoke.json   # replay on the desktop
-./run_testroom_3c.sh --ticks 30 --shot smoke.tga   # bounded interactive smoke
+./run_testroom.sh                       # gl, interactive
+./run_testroom.sh --backend vk          # or gles
+./run_testroom.sh --replay testroom_smoke.json   # replay on the desktop
+./run_testroom.sh --ticks 30 --shot smoke.tga   # bounded interactive smoke
 ```
 
 By default each launch stages a unique run directory per invocation
 (`$OPENMT2_ROOT/test-results/e07-3c-<mode>-<YYYYMMDDTHHMMSSZ>-<pid>`);
-`--run-dir DIR` (or `E07_RUN_DIR`) selects an explicit one. The capture hook
+`--run-dir DIR` (or `TESTROOM_RUN_DIR`) selects an explicit one. The capture hook
 still refuses to overwrite an existing `captures/<name>.tga` (exit 3).
 
 ### Controls (interactive)
@@ -296,7 +296,7 @@ still refuses to overwrite an existing `captures/<name>.tga` (exit 3).
   `ARENA_LIMIT` and the two solid props (`pillar_a`, `block_b`), bounded
   substeps of at most 4 units and an axis-separated edge-slide policy; the
   attempted and applied displacement plus the contact faces are logged per tick.
-- **Scene data:** `ARENA_LIMIT` and the `E07_PROPS` table (id, kind, box,
+- **Scene data:** `ARENA_LIMIT` and the `TESTROOM_PROPS` table (id, kind, box,
   height, colour) are the single source for the rendered props and for the
   collision boxes; the four walls are derived from `ARENA_LIMIT`.
 - **Rendering (D5):** 1024x768, opaque background drawn by the scene, depth
@@ -378,7 +378,7 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   checkpoints, the capture alignment and the rendered frames, and compares the
   canonical capture of each scenario against its golden (`c3_move`: `contact`,
   `c3_camera`: `orbit`, `c3_anim`: `move_mid2`, `c3_interactive`: `orbit`).
-  `--candidate` still runs them when no golden exists. `e06_testroom.py
+  `--candidate` still runs them when no golden exists. `testroom_driver.py
   selftest-c3` holds their negative controls (dropped movement event,
   suppressed actor draw, frozen pose, accept refusals, missing and stale
   trace); the E06 `selftest` and its BREAK/MUTATE knobs are unchanged.
@@ -396,12 +396,12 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
 
   ```bash
   # one backend at a time, pinned headless image:
-  OPENMT2_ROOT="$ROOT" E06_HARNESS="$HARNESS" E06_BUILD="$ROOT/builds/e07-gl/openmt2" \
-    E06_RUN_DIR="$ROOT/test-results/e07-gl" E06_GOLDEN_DIR="$HARNESS/goldens" \
-    bash "$HARNESS/ci/e06_ci_headless.sh" gl --run-only
+  OPENMT2_ROOT="$ROOT" TESTROOM_HARNESS="$HARNESS" TESTROOM_BUILD="$ROOT/builds/e07-gl/openmt2" \
+    TESTROOM_RUN_DIR="$ROOT/test-results/e07-gl" TESTROOM_GOLDEN_DIR="$HARNESS/goldens" \
+    bash "$HARNESS/ci/testroom_ci_headless.sh" gl --run-only
   # repeat with vk / builds/e07-vk and gles / builds/e07-gles (or drop --run-only
   # to include the E06 selftest); E06 9/9 + E07 4/4 per backend = 39/39
-  bash "$HARNESS/ci/e06_ci_headless.sh" gl --run-only --scenarios "c3_move"
+  bash "$HARNESS/ci/testroom_ci_headless.sh" gl --run-only --scenarios "c3_move"
   # negative controls for the 3C scenarios (all three backends):
   bash <evidence>/scripts/e07b2_c3_xvfb.sh gl "$HARNESS" "$RUN" selftest-c3
   ```
@@ -439,7 +439,7 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   built from the E07 tuple (`builds/e07-{gl,vk,gles}/openmt2`).
 - Real desktop manual evidence (controls, focus loss, clean close, GL/GLES/VK
   windows) needs a laptop session with the owner present: run
-  `./run_testroom_3c.sh` (GL), `--backend vk`, `--backend gles`; check
+  `./run_testroom.sh` (GL), `--backend vk`, `--backend gles`; check
   W/A/S/D + Shift, drag orbit, Q/E, R/F, +/- zoom, Esc quit, window focus
   loss/refocus without stuck movement or drag, and a clean process exit.
   Native desktop checklist: run the pinned tuple on the laptop with explicit
@@ -447,7 +447,7 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   `builds/e07-<backend>` binaries, which have no native clock/readback):
 
   ```bash
-  ./run_testroom_3c.sh --native --backend gl \
+  ./run_testroom.sh --native --backend gl \
     --build <laptop pinned GL binary> --runtime <laptop devkit runtime> \
     --stdlib <laptop lib_real>
   # and the same with --backend vk / --backend gles and the matching binary
@@ -479,13 +479,13 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
 ## Native 3C witnesses and synthetic outdoor map (P3-1/R10)
 
 - `c3_native_move` (step 1) and `c3_native_map` / `c3_native_map_open`
-  (step 2) are native client scenarios on the `OPENMT2_E07_MODE=native`
+  (step 2) are native client scenarios on the `OPENMT2_TESTROOM_MODE=native`
   path (`chrmgr`/`chr`/`player`, logical key edges through one shared input
   adapter, `player.SetSingleDIKKeyState`, `app.UpdateGame` once per update in
   the window `OnUpdate` callback, `chr.Deform`/`chr.Render` only in
   `OnRender`). They are not in the default 13-scenario list; run them
   explicitly, e.g.
-  `bash ci/e06_ci_headless.sh gl --run-only --scenarios "c3_native_map c3_native_map_open"`.
+  `bash ci/testroom_ci_headless.sh gl --run-only --scenarios "c3_native_map c3_native_map_open"`.
 - Native getter contract (B-01/N-06): `chr.GetMotionState(vid)`,
   `chr.GetMotionTime(vid)` and `chr.GetBonePosition(vid, model, bone)` exist
   only in testroom mode. Arguments are validated BEFORE narrowing to int: a
@@ -505,7 +505,7 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
 - Deterministic native time contract, evidence gate and render ownership
   (S3d/B-03): the native driver runs with `OPENMT2_TESTROOM_FIXED_STEP=1` set
   explicitly on the native child only (never inherited from the caller,
-  stripped from every legacy E06/E07 spawn, unset by `run_testroom_3c.sh`).
+  stripped from every legacy E06/E07 spawn, unset by `run_testroom.sh`).
   The client clock advances exactly once per `app.UpdateGame` tick (17/16 ms
   alternating from tick zero), frame-skip calibration is off, and every
   update owns exactly one drawn frame: OnUpdate performs the tick, OnRender
@@ -513,9 +513,9 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   tick. There is no hold or compensation frame in the fixed-step path (the
   old pause-parity hold was removed with the per-update clock: an OnUpdate
   either performs the next tick or finishes the scenario). A FRESH run or
-  accept must produce trace schema `e07-native-trace-4`; schema 1/2/3 are
+  accept must produce trace schema `testroom-native-trace-4`; schema 1/2/3 are
   refused for fresh execution and are read only through
-  `e06_testroom.py archive-check <scenario> <trace.json>` (B-03; the archived
+  `testroom_driver.py archive-check <scenario> <trace.json>` (B-03; the archived
   schema-1/2/3 traces predate the render-ownership field and cannot be
   fresh-validated). Every row carries `renders`: the number of drawn frames
   owned by that tick's update, exactly 1 in fixed-step including capture
@@ -548,13 +548,13 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   `locomotion_with_clip` and the aggregate `scene_assertions` fail (scene and
   driver); actor, camera, engine clock, key edges and motion identity are
   identical to the positive run (actor state preserved); the run is red
-  (exit 3, golden not matched). `python3 e06_testroom.py
+  (exit 3, golden not matched). `python3 testroom_driver.py
   frozen-clip-negative c3_native_move` exits 0 only when all of that holds.
-  In `ci/e06_ci.sh` it is a REQUIRED promotion step: a run that includes any
+  In `ci/testroom_ci.sh` it is a REQUIRED promotion step: a run that includes any
   `c3_native_*` scenario is refused (exit 2) without `--frozen-clip-negative`
   and the gate summary records `frozen_required=1
   frozen_clip_negative=<rc>` (also in `env.txt` and the artifacts).
-- Native live mode: `./run_testroom_3c.sh --native` starts the same native 3C
+- Native live mode: `./run_testroom.sh --native` starts the same native 3C
   actor on `pack/testroom/map` with W/A/S/D or arrow keys and mouse-drag
   camera orbit through the same input adapter, Esc quit; the legacy
   interactive scene stays the launcher default. No run modifier: the engine
@@ -577,7 +577,7 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   (`OPENMT2_E07_FAIL_AFTER_CREATE=after_create|after_select`, child only)
   proves the actor is deleted and no process is leaked in all three entry
   paths (selftest `native teardown ...`). A bounded headless proof is
-  `run_testroom_3c.sh --native --ticks 60 --shot native_live.tga` (add
+  `run_testroom.sh --native --ticks 60 --shot native_live.tga` (add
   `--run-dir`/`--build`/`--backend` as needed).
 - Pinned one-shot recipe for the three native scenarios on the S3d worktree
   (all paths explicit, nothing resolved from the default checkout; the
@@ -587,21 +587,21 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   ROOT="${OPENMT2_ROOT:-$HOME/openmt2}"
   HARNESS="$ROOT/worktrees/r10-s3d"           # the harness being read
   for label in gl vk gles; do
-    E06_HARNESS="$HARNESS" \
-    E06_BUILD="$ROOT/work/phase3-p31/openmt2-s3d-$label" \
-    E06_GOLDEN_DIR="$HARNESS/goldens" \
-    E06_RUN_DIR="$ROOT/test-results/<run>-$label" \
-      bash "$HARNESS/ci/e06_ci_headless.sh" "$label" --run-only \
+    TESTROOM_HARNESS="$HARNESS" \
+    TESTROOM_BUILD="$ROOT/work/phase3-p31/openmt2-s3d-$label" \
+    TESTROOM_GOLDEN_DIR="$HARNESS/goldens" \
+    TESTROOM_RUN_DIR="$ROOT/test-results/<run>-$label" \
+      bash "$HARNESS/ci/testroom_ci_headless.sh" "$label" --run-only \
         --frozen-clip-negative \
         --scenarios "c3_native_move c3_native_map c3_native_map_open"
   done
   ```
 
   The backend is the positional label (not a `--backend` option of the
-  wrapper); `--backend` only exists on `run_testroom_3c.sh`. Without
-  `E06_HARNESS` the wrapper reads the default checkout, without
-  `E06_GOLDEN_DIR` it compares against `test-results/e06-golden`, and without
-  `E06_BUILD` it uses the legacy `builds/client-*` binary (no native
+  wrapper); `--backend` only exists on `run_testroom.sh`. Without
+  `TESTROOM_HARNESS` the wrapper reads the default checkout, without
+  `TESTROOM_GOLDEN_DIR` it compares against `test-results/e06-golden`, and without
+  `TESTROOM_BUILD` it uses the legacy `builds/client-*` binary (no native
   bindings, no readbacks). The tested tuple is pinned in `REPRODUCE.md`.
 - Accept scope (N-07): `accept` is legacy-only, fixture-only or native-only,
   never a mixed
@@ -615,9 +615,9 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   reviewed manifest:
 
   ```bash
-  python3 e06_testroom.py accept c3_native_move c3_native_map c3_native_map_open
+  python3 testroom_driver.py accept c3_native_move c3_native_map c3_native_map_open
   # review the staged PNGs and the manifest digest printed by accept, then:
-  python3 e06_testroom.py promote <run_dir>/golden-candidates/manifest.json \
+  python3 testroom_driver.py promote <run_dir>/golden-candidates/manifest.json \
     --approved <manifest sha256>
   ```
 
@@ -645,7 +645,7 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   before the replay sequences (no `sequences` line, or a subset) are not
   accepted by the replay driver: add the sequence name to the manifest and
   the checksum entry in the same commit as the JSON. The single-scenario E06
-  mode (`OPENMT2_E07_MODE` unset, `OPENMT2_TESTROOM_SCENARIO=...`) does not
+  mode (`OPENMT2_TESTROOM_MODE` unset, `OPENMT2_TESTROOM_SCENARIO=...`) does not
   read the sequences line.
 - `c3_native_map` calls `background.Initialize()` and
   `background.LoadMap("pack/testroom/map", spawn_x, spawn_y, 0)` after
@@ -686,9 +686,9 @@ the test wrapper never builds or pulls and refuses a missing or stale image:
 
 ```bash
 bash projects/e06-testroom/ci/build_headless_image.sh   # online: snapshot.debian.org + base digest
-bash projects/e06-testroom/ci/e06_ci_headless.sh gl      # offline run of the verified preloaded image
-bash projects/e06-testroom/ci/e06_ci_headless.sh vk --artifacts ~/openmt2/out-vk
-bash projects/e06-testroom/ci/e06_ci_headless.sh gles
+bash projects/e06-testroom/ci/testroom_ci_headless.sh gl      # offline run of the verified preloaded image
+bash projects/e06-testroom/ci/testroom_ci_headless.sh vk --artifacts ~/openmt2/out-vk
+bash projects/e06-testroom/ci/testroom_ci_headless.sh gles
 ```
 
 Pinned build inputs (`ci/devkit-headless.lock`, single source):
@@ -719,7 +719,7 @@ the tests (fail closed, exit 2): NEEDED/`ldd` inventory of the built binary
 against `/etc/openmt2/packages.lock`, renderer/tool versions (Mesa, Xvfb,
 Vulkan loader/validation/tools, SDL, FreeType, Pillow, Python, gcc, glslc),
 effective fonts (`fc-match Arial|sans-serif|monospace` + file hash), runtime
-library and embedded Python/stdlib hashes, and `ci/e07_sdl_probe.c` compiled in
+library and embedded Python/stdlib hashes, and `ci/testroom_sdl_probe.c` compiled in
 the container to create a real SDL window and context and present frames for
 GL, GLES (SDL default and explicit EGL), and Vulkan — logging the actual video
 driver, API/provider, renderer and present counts (`ldd` cannot prove EGL
@@ -748,7 +748,7 @@ Per backend label the wrapper maps to the canonical build and its own run dir
 `test-results/e06-m4-<label>-headless`, and sets the backend env (`vk`:
 `VK_LOADER_DRIVERS_SELECT=lvp_icd*` lavapipe + `VK_LAYER_KHRONOS_validation`;
 `gles`: `LIBGL_ALWAYS_SOFTWARE=1` `GALLIUM_DRIVER=llvmpipe`), then runs
-`ci/e06_ci.sh --label <label>` (selftest + the 13 scenarios: 9 E06 + 4 E07 3C,
+`ci/testroom_ci.sh --label <label>` (selftest + the 13 scenarios: 9 E06 + 4 E07 3C,
 39 runs across the three backends) inside the
 container. The container runs as the host uid:gid with the workspace mounted
 **read-only** at the neutral container root `/workspace/openmt2` (independent of
@@ -765,21 +765,21 @@ before any test runs. Host paths are canonicalized (symlinks resolved), mapped
 by one function (`map_path`) for argv, env and mounts, and broad roots (`/`,
 `/home`, `/tmp`, `$HOME`, `$ROOT`), paths overlapping a read-only tree and
 overlapping run/artifact aliases are refused with exit 2. `OPENMT2_ROOT`
-selects the workspace (runtime/libs/defaults); `E06_HARNESS` selects the
+selects the workspace (runtime/libs/defaults); `TESTROOM_HARNESS` selects the
 harness used for invocation **and** as the pack source. Headless mode passes
-`--no-unshare` to `e06_ci.sh` and proves the boundary with
+`--no-unshare` to `testroom_ci.sh` and proves the boundary with
 `ci/isolation_probe.py` before any test runs: the container must have only
 `lo`, DNS/UDP/TCP to the outside must fail, no TCP listener (or port below
 1024) may exist and the X socket must be on the private container tmpfs. The
 probe summary is recorded in `env.txt` (`isolation ... verdict=PASS`); a
-failing probe aborts the run with exit 2. Host runs of `e06_ci.sh` outside the
+failing probe aborts the run with exit 2. Host runs of `testroom_ci.sh` outside the
 container still use `unshare -rn`. The wrapper stops its own Xvfb (`:99`,
 `-nolisten tcp -ac`, container-only: the `-ac` invocation is never used for a
 host display) and removes its own container. Default stdlib inside the
 container is `/usr/local/lib/python2.7` (verified against
-`CheckPythonLibraryFilenames`); override with `E06_STDLIB`.
+`CheckPythonLibraryFilenames`); override with `TESTROOM_STDLIB`.
 
-`ci/e06_ci.sh` runs all 13 scenarios as default (9 E06 + 4 E07 3C, 39 runs
+`ci/testroom_ci.sh` runs all 13 scenarios as default (9 E06 + 4 E07 3C, 39 runs
 across GL/VK/GLES; E06 stays 9/9 per backend); it is usable directly in a real
 session when `DISPLAY` or `WAYLAND_DISPLAY` is set. Exit codes: 0 all green,
 1 test failed, 2 preflight/config error (wrapper semantics unchanged).
@@ -800,11 +800,11 @@ inside a protected read-only tree (e.g. the harness checkout).
 | `ci/devkit-headless.Dockerfile` | derived devkit image: pinned base digest + dated Debian snapshot sources; package list read from the lock |
 | `ci/devkit-headless.lock` | pinned build inputs: base manifest digest, platform, Debian snapshot date, exact package pins (single source) |
 | `ci/build_headless_image.sh` | online provisioning of the derived image; `--check` verifies the preloaded image's recipe key (no network) |
-| `ci/runtime_probe.sh`, `ci/e07_sdl_probe.c` | in-container EGL/GL/GLES/Vulkan declaration evidence and real SDL window probe |
-| `ci/pack.SHA256SUMS` | pack fixture checksums verified by `e06_ci.sh` before launch |
-| `ci/e06_ci_headless.sh` | headless wrapper: host -> docker container -> Xvfb -> `ci/e06_ci.sh` |
-| `ci/e06_ci.sh` | CI entry point (selftest + scenario suite + optional artifacts) |
-| `ci/e06_artifacts.py` | artifact/contact-sheet collector used by `e06_ci.sh --artifacts` |
+| `ci/runtime_probe.sh`, `ci/testroom_sdl_probe.c` | in-container EGL/GL/GLES/Vulkan declaration evidence and real SDL window probe |
+| `ci/pack.SHA256SUMS` | pack fixture checksums verified by `testroom_ci.sh` before launch |
+| `ci/testroom_ci_headless.sh` | headless wrapper: host -> docker container -> Xvfb -> `ci/testroom_ci.sh` |
+| `ci/testroom_ci.sh` | CI entry point (selftest + scenario suite + optional artifacts) |
+| `ci/testroom_artifacts.py` | artifact/contact-sheet collector used by `testroom_ci.sh --artifacts` |
 | `ci/isolation_probe.py` | in-container boundary proof (only `lo`, DNS/UDP/TCP blocked, no listener, private X socket) |
 | `ci/ro_probe.py` | EROFS proof for workspace/harness/pack/goldens/build/runtime/stdlib/rootfs and write proof for the rw leaves |
 | `ci/verify_export.sh` | verifies a staged artifact bundle (run_id + full SHA256SUMS) before publication |
@@ -813,8 +813,8 @@ inside a protected read-only tree (e.g. the harness checkout).
 sans font through fontconfig, and the goldens were accepted on a host where
 that is Noto Sans (the base image only had DejaVu and `text` failed on it).
 
-Caller/CTest overrides `E06_BUILD`, `E06_RUN_DIR`, `E06_GOLDEN_DIR`,
-`E06_STDLIB`, `E06_RUNTIME`, `E06_TIMEOUT`, `E06_HARNESS` are forwarded into
+Caller/CTest overrides `TESTROOM_BUILD`, `TESTROOM_RUN_DIR`, `TESTROOM_GOLDEN_DIR`,
+`TESTROOM_STDLIB`, `TESTROOM_RUNTIME`, `TESTROOM_TIMEOUT`, `TESTROOM_HARNESS` are forwarded into
 the container with their paths mapped: paths under `OPENMT2_ROOT` become paths
 under `/workspace/openmt2`; paths outside are bind-mounted at the same path
 (read-only for build/goldens/stdlib/harness/runtime, read-write for the run
@@ -826,8 +826,8 @@ identically headless:
 -DE06_TESTROOM_HEADLESS=ON
 # (client branch feat/e06-testroom: cmake var E06_TESTROOM_HARNESS, tests
 #  e06_testroom_selftest + e06_testroom_run, SKIP_RETURN_CODE 77; on the host
-#  it calls <harness>/ci/e06_ci.sh, with HEADLESS=ON it calls
-#  <harness>/ci/e06_ci_headless.sh <label> --selftest-only|--run-only, ...)
+#  it calls <harness>/ci/testroom_ci.sh, with HEADLESS=ON it calls
+#  <harness>/ci/testroom_ci_headless.sh <label> --selftest-only|--run-only, ...)
 ctest --test-dir <build> -R '^e06_testroom' --output-on-failure
 ```
 
@@ -836,7 +836,7 @@ ctest --test-dir <build> -R '^e06_testroom' --output-on-failure
 - All files in this repository are original work produced for the E06 testroom and the E07 3C scene.
 - `pack/testroom/tile.tga`, `pack/testroom/model.gr2` and `pack/testroom/anim_quad.gr2` are synthetic assets generated by `tools/make_synthetic_gr2.py` and `tools/make_animated_gr2.py` (`--check` verifies the committed bytes). No proprietary game assets, game data, client packs or third-party content are included.
 - `pack/testroom/map`, `pack/testroom/map_open` and `pack/testroom/textureset/testroom_texset.txt` are synthetic, original map fixtures generated by `tools/make_map_tile.py` (`--check` verifies them); no editor output, game pack or extracted data is used (`pack/testroom/map_PROVENANCE.txt`).
-- `goldens/*.png` are the accepted frames rendered by the OpenMT2 client from those synthetic scenes (1024x768 RGB) by `e06_testroom.py accept` (the 9 E06 frames, the 4 E07 3C goldens `c3_move`, `c3_camera`, `c3_anim`, `c3_interactive` promoted in Stage B2 after cross-backend verification, the native 3C witness goldens `c3_native_move`, `c3_native_map`, `c3_native_map_open`, the 4 P3-2a fixture goldens `fx_multimaterial`, `fx_alpha_test`, `fx_alpha_blend`, `fx_lighting`, and the P3-2b `fx_terrain` and `fx_font` goldens promoted through the same stage/promote flow; the `text` golden was re-promoted with the bundled DejaVu Sans (the pre-P3-2b frame, rendered with the image NotoSans, is in git history at `b624cac`; 22 goldens total); `goldens/SHA256SUMS` lists them.
+- `goldens/*.png` are the accepted frames rendered by the OpenMT2 client from those synthetic scenes (1024x768 RGB) by `testroom_driver.py accept` (the 9 E06 frames, the 4 E07 3C goldens `c3_move`, `c3_camera`, `c3_anim`, `c3_interactive` promoted in Stage B2 after cross-backend verification, the native 3C witness goldens `c3_native_move`, `c3_native_map`, `c3_native_map_open`, the 4 P3-2a fixture goldens `fx_multimaterial`, `fx_alpha_test`, `fx_alpha_blend`, `fx_lighting`, and the P3-2b `fx_terrain` and `fx_font` goldens promoted through the same stage/promote flow; the `text` golden was re-promoted with the bundled DejaVu Sans (the pre-P3-2b frame, rendered with the image NotoSans, is in git history at `b624cac`; 22 goldens total); `goldens/SHA256SUMS` lists them.
 - `pack/testroom/fonts/DejaVuSans.ttf` (DejaVu fonts 2.37, unmodified) is the one bundled third-party file; it is distributed under the Bitstream Vera / Arev licenses reproduced in `pack/testroom/fonts/DejaVuSans-LICENSE.txt`. The scenario points `$OPENMT2_FONT` at it.
 - `pack/testroom/fx_terrain/`, `pack/testroom/textureset/fx_terrain_texset.txt`, `pack/testroom/fx_terrain_ground.tga`, `pack/testroom/fx_terrain_rock.tga` are the original synthetic P3-2b terrain fixture generated by `tools/make_terrain_fixture.py` (`--check` verifies them); no proprietary or extracted content (`pack/testroom/fixtures_PROVENANCE.txt`).
 - `pack/testroom/fx_red.tga`, `fx_cyan.tga`, `fx_cutout.tga`, `fx_blend.tga`, `fx_multi.gr2`, `fx_cutout.gr2`, `fx_cutout.msm`, `fx_lit.gr2`, `fx_unlit.gr2` are original synthetic P3-2a fixtures generated by `tools/make_fixture_textures.py`, `tools/make_multimaterial_gr2.py`, `tools/make_cutout_actor.py`, `tools/make_lighting_gr2.py` (`--check` verifies them); no proprietary, third-party or extracted content is used (`pack/testroom/fixtures_PROVENANCE.txt`).

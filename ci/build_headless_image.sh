@@ -20,14 +20,14 @@ set -uo pipefail
 CI_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 LOCK=$CI_DIR/devkit-headless.lock
 DOCKERFILE=$CI_DIR/devkit-headless.Dockerfile
-IMAGE=${E06_HEADLESS_IMAGE:-openmt2-devkit-headless:local}
+IMAGE=${TESTROOM_HEADLESS_IMAGE:-${E06_HEADLESS_IMAGE:-openmt2-devkit-headless:local}}
 
 die() { echo "build_headless_image: $*" >&2; exit 2; }
 usage() {
   cat <<'EOF'
 usage: build_headless_image.sh [--no-cache]
        build_headless_image.sh --check | --print-key
-env: E06_HEADLESS_IMAGE (default openmt2-devkit-headless:local)
+env: TESTROOM_HEADLESS_IMAGE (legacy E06_HEADLESS_IMAGE) default openmt2-devkit-headless:local
 EOF
 }
 

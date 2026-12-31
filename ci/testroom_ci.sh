@@ -1,22 +1,34 @@
 #!/usr/bin/env bash
-# e06_ci.sh — E06 testroom CI entry point (E06 M4).
+# testroom_ci.sh — E06 testroom CI entry point (E06 M4).
 #
 # Runs the E06 scenario suite offline (unshare -rn) against one client build:
-#   1. e06_testroom.py selftest   negative controls (BREAK, MUTATE)
-#   2. e06_testroom.py run [...]  scenario suite + golden comparison
+#   1. testroom_driver.py selftest   negative controls (BREAK, MUTATE)
+#   2. testroom_driver.py run [...]  scenario suite + golden comparison
 #      (default: 9 E06 + 4 E07 3C scenarios = 13 per backend, 39 runs total)
 # and optionally archives the evidence (result.json, frames, state traces,
 # goldens, logs, contact sheet, environment fingerprint) into --artifacts DIR.
 #
 # Exit codes: 0 all green | 1 a test failed | 2 preflight/configuration error.
-# Headless (no display session): use ci/e06_ci_headless.sh <gl|vk|gles>,
+# Headless (no display session): use ci/testroom_ci_headless.sh <gl|vk|gles>,
 # which runs this script inside the devkit + Xvfb image.
 # See README.md (Headless CI) and REPRODUCE.md.
 set -uo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-LABEL=${E06_LABEL:-gl}
+# Env knobs use the descriptive TESTROOM_* names; the historical E06_* names
+# are accepted as deprecated aliases (one-line note on stderr).
+knob() {
+  local name=$1 legacy=$2
+  if [ -n "${!name:-}" ]; then printf '%s\n' "${!name}"; return 0; fi
+  if [ -n "${!legacy:-}" ]; then
+    echo "testroom_ci: $legacy is a deprecated alias of $name" >&2
+    printf '%s\n' "${!legacy}"; return 0
+  fi
+  return 1
+}
+
+LABEL=$(knob TESTROOM_LABEL E06_LABEL) || LABEL=gl
 ARTIFACT_DIR=
 OFFLINE=1
 DO_SELFTEST=1
@@ -30,16 +42,16 @@ DO_FROZEN=0
 # renderers: ~7 s GL, ~26 s GLES, ~35-40 s Vulkan (lavapipe) on the 4-core VM,
 # so the former 40 s default sat on the boundary and a loaded host could kill
 # a passing run.
-TIMEOUT=${E06_TIMEOUT:-120}
+TIMEOUT=$(knob TESTROOM_TIMEOUT E06_TIMEOUT) || TIMEOUT=120
 SCENARIOS=()
 
-die() { echo "e06_ci: $*" >&2; exit 2; }
+die() { echo "testroom_ci: $*" >&2; exit 2; }
 usage() {
   cat <<'EOF'
-usage: e06_ci.sh [--label NAME] [--artifacts DIR] [--scenarios "a b c"]
+usage: testroom_ci.sh [--label NAME] [--artifacts DIR] [--scenarios "a b c"]
                  [--selftest-only] [--run-only] [--no-unshare] [--timeout S]
                  [--candidate] [--frozen-clip-negative]
-env: E06_RUN_DIR E06_GOLDEN_DIR E06_BUILD E06_STDLIB E06_TIMEOUT  (driver knobs)
+env: TESTROOM_RUN_DIR TESTROOM_GOLDEN_DIR TESTROOM_BUILD TESTROOM_STDLIB TESTROOM_TIMEOUT  (driver knobs)
      XDG_RUNTIME_DIR + WAYLAND_DISPLAY                           (session display)
 exit: 0 all green | 1 a test failed | 2 preflight/config error
 EOF
@@ -70,16 +82,16 @@ if [ -n "$ARTIFACT_DIR" ]; then
 fi
 
 ROOT=${OPENMT2_ROOT:-$HOME/openmt2}
-HARNESS=${E06_HARNESS:-$(cd "$SCRIPT_DIR/.." && pwd)}
-DRIVER=$HARNESS/e06_testroom.py
-RUN_DIR=${E06_RUN_DIR:-$ROOT/test-results/e06-ci-$LABEL/run}
-GOLDEN_DIR=${E06_GOLDEN_DIR:-$ROOT/test-results/e06-golden}
-BUILD=${E06_BUILD:-$ROOT/builds/client-dotnet-scripting/openmt2}
-STDLIB=${E06_STDLIB:-$ROOT/test-results/e06-run/lib_real}
-# the selected harness (E06_HARNESS) is both the invocation source and the
-# pack source; runtime libs follow OPENMT2_ROOT unless E06_RUNTIME overrides.
+HARNESS=$(knob TESTROOM_HARNESS E06_HARNESS) || HARNESS=$(cd "$SCRIPT_DIR/.." && pwd)
+DRIVER=$HARNESS/testroom_driver.py
+RUN_DIR=$(knob TESTROOM_RUN_DIR E06_RUN_DIR) || RUN_DIR=$ROOT/test-results/e06-ci-$LABEL/run
+GOLDEN_DIR=$(knob TESTROOM_GOLDEN_DIR E06_GOLDEN_DIR) || GOLDEN_DIR=$ROOT/test-results/e06-golden
+BUILD=$(knob TESTROOM_BUILD E06_BUILD) || BUILD=$ROOT/builds/client-dotnet-scripting/openmt2
+STDLIB=$(knob TESTROOM_STDLIB E06_STDLIB) || STDLIB=$ROOT/test-results/e06-run/lib_real
+# the selected harness (TESTROOM_HARNESS) is both the invocation source and the
+# pack source; runtime libs follow OPENMT2_ROOT unless TESTROOM_RUNTIME overrides.
 PACK=$HARNESS/pack
-RUNTIME=${E06_RUNTIME:-$ROOT/builds/devkit-dist/runtime}
+RUNTIME=$(knob TESTROOM_RUNTIME E06_RUNTIME) || RUNTIME=$ROOT/builds/devkit-dist/runtime
 
 if [ ${#SCENARIOS[@]} -eq 0 ]; then
   # 9 E06 scenarios + 4 E07 3C scenarios = 13 per backend (39 runs)
@@ -101,12 +113,12 @@ fi
 
 # ---- preflight -------------------------------------------------------------
 command -v python3 >/dev/null 2>&1 || die "python3 not found"
-[ -f "$DRIVER" ] || die "driver not found: $DRIVER (set E06_HARNESS)"
+[ -f "$DRIVER" ] || die "driver not found: $DRIVER (set TESTROOM_HARNESS)"
 python3 -c 'import PIL' 2>/dev/null || die "Pillow (PIL) is not importable by python3"
-[ -x "$BUILD" ] || die "client binary not found or not executable: $BUILD (set E06_BUILD)"
-[ -d "$STDLIB" ] || die "CPython 2.7 stdlib not found: $STDLIB (set E06_STDLIB)"
-[ -d "$PACK" ] || die "pack folder not found: $PACK (E06_HARNESS=$HARNESS)"
-[ -d "$RUNTIME" ] || die "runtime libs not found: $RUNTIME (set E06_RUNTIME or check OPENMT2_ROOT=$ROOT)"
+[ -x "$BUILD" ] || die "client binary not found or not executable: $BUILD (set TESTROOM_BUILD)"
+[ -d "$STDLIB" ] || die "CPython 2.7 stdlib not found: $STDLIB (set TESTROOM_STDLIB)"
+[ -d "$PACK" ] || die "pack folder not found: $PACK (TESTROOM_HARNESS=$HARNESS)"
+[ -d "$RUNTIME" ] || die "runtime libs not found: $RUNTIME (set TESTROOM_RUNTIME or check OPENMT2_ROOT=$ROOT)"
 # pack manifest + fixture checksums are verified before launch (P4)
 for k in version host entry; do
   grep -qE "^[[:space:]]*$k[[:space:]]*=" "$PACK/testroom/manifest" 2>/dev/null \
@@ -119,7 +131,7 @@ done
 if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
   die "no display server in this session (WAYLAND_DISPLAY and DISPLAY are empty).
 For headless runs use the Xvfb wrapper (option B):
-  bash projects/e06-testroom/ci/e06_ci_headless.sh <gl|vk|gles> [options]
+  bash projects/e06-testroom/ci/testroom_ci_headless.sh <gl|vk|gles> [options]
 or run in a real session:
   export XDG_RUNTIME_DIR=/run/user/\$(id -u) WAYLAND_DISPLAY=wayland-1"
 fi
@@ -146,8 +158,8 @@ if [ -n "$ARTIFACT_DIR" ]; then
   : > "$LOGFILE"
 fi
 
-export E06_RUN_DIR="$RUN_DIR" E06_GOLDEN_DIR="$GOLDEN_DIR" E06_BUILD="$BUILD" \
-       E06_STDLIB="$STDLIB" E06_TIMEOUT="$TIMEOUT"
+export TESTROOM_RUN_DIR="$RUN_DIR" TESTROOM_GOLDEN_DIR="$GOLDEN_DIR" TESTROOM_BUILD="$BUILD" \
+       TESTROOM_STDLIB="$STDLIB" TESTROOM_TIMEOUT="$TIMEOUT"
 
 run_driver() {
   local -a cmd=(python3 "$DRIVER" "$@")
@@ -162,7 +174,7 @@ run_driver() {
   "${cmd[@]}"
 }
 
-echo "== e06_ci label=$LABEL offline=$OFFLINE run_dir=$RUN_DIR"
+echo "== testroom_ci label=$LABEL offline=$OFFLINE run_dir=$RUN_DIR"
 echo "   build=$BUILD golden=$GOLDEN_DIR stdlib=$STDLIB timeout=${TIMEOUT}s"
 
 rc_selftest=0
@@ -189,7 +201,7 @@ if [ "$DO_FROZEN" = 1 ]; then
   echo "== frozen-clip-negative rc=$rc_frozen"
 fi
 
-GATES_LINE="e06_ci: gates selftest=$rc_selftest run=$rc_run frozen_clip_negative=$rc_frozen frozen_required=$NEED_FROZEN native_scenarios=$NEED_FROZEN"
+GATES_LINE="testroom_ci: gates selftest=$rc_selftest run=$rc_run frozen_clip_negative=$rc_frozen frozen_required=$NEED_FROZEN native_scenarios=$NEED_FROZEN"
 echo "$GATES_LINE"
 if [ -n "$LOGFILE" ]; then echo "$GATES_LINE" >> "$LOGFILE"; fi
 
@@ -221,17 +233,17 @@ archive() {
   for s in "${SCENARIOS[@]}"; do
     [ -f "$GOLDEN_DIR/$s.png" ] && cp -f "$GOLDEN_DIR/$s.png" "$ARTIFACT_DIR/goldens/"
   done
-  # evidence copies + contact sheet (optional: script sits beside e06_artifacts.py)
-  if [ -f "$SCRIPT_DIR/e06_artifacts.py" ] && [ -f "$RUN_DIR/result.json" ]; then
-    python3 "$SCRIPT_DIR/e06_artifacts.py" "$LABEL" "$RUN_DIR" \
+  # evidence copies + contact sheet (optional: script sits beside testroom_artifacts.py)
+  if [ -f "$SCRIPT_DIR/testroom_artifacts.py" ] && [ -f "$RUN_DIR/result.json" ]; then
+    python3 "$SCRIPT_DIR/testroom_artifacts.py" "$LABEL" "$RUN_DIR" \
       "$ARTIFACT_DIR/evidence" "$ARTIFACT_DIR/screenshots" || true
   fi
   {
     echo "date: $(date -Is)"
     echo "label: $LABEL"
-    echo "run_id: ${E06_RUN_ID:-}"
+    echo "run_id: ${TESTROOM_RUN_ID:-}"
     echo "openmt2_root: $ROOT"
-    echo "e06_harness: $HARNESS"
+    echo "testroom_harness: $HARNESS"
     echo "offline_unshare: $OFFLINE"
     echo "exit: selftest=$rc_selftest run=$rc_run frozen_clip_negative=$rc_frozen"
     echo "frozen_clip_negative: required=$NEED_FROZEN rc=$rc_frozen (required when a native scenario is in the run; N-08)"
@@ -261,8 +273,8 @@ archive() {
 archive
 
 if [ "$rc_selftest" != 0 ] || [ "$rc_run" != 0 ] || [ "$rc_frozen" != 0 ]; then
-  echo "e06_ci: FAILED (selftest rc=$rc_selftest run rc=$rc_run frozen rc=$rc_frozen)"
+  echo "testroom_ci: FAILED (selftest rc=$rc_selftest run rc=$rc_run frozen rc=$rc_frozen)"
   exit 1
 fi
-echo "e06_ci: OK label=$LABEL selftest=$rc_selftest run=$rc_run frozen_clip_negative=$rc_frozen frozen_required=$NEED_FROZEN"
+echo "testroom_ci: OK label=$LABEL selftest=$rc_selftest run=$rc_run frozen_clip_negative=$rc_frozen frozen_required=$NEED_FROZEN"
 exit 0

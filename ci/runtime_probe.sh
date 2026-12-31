@@ -10,16 +10,19 @@
 #     FreeType, Pillow, Python) and effective fontconfig matches (fc-match)
 #   - runtime library and embedded Python/stdlib hashes
 #   - real SDL window/context/present probe for GL, GLES (EGL) and Vulkan
-#     (ci/e07_sdl_probe.c compiled in the container, no forced SDL driver)
+#     (ci/testroom_sdl_probe.c compiled in the container, no forced SDL driver)
 # Prints one summary line "runtime_probe: gl=.. gles=.. vk=.. verdict=.." and
 # exits 1 if any required check fails (the wrapper turns that into exit 2).
 set -uo pipefail
 
 CI_DIR=${CI_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
-BUILD=${E06_BUILD:?E06_BUILD not set}
-RUNTIME=${E06_RUNTIME:?E06_RUNTIME not set}
-STDLIB=${E06_STDLIB:-/usr/local/lib/python2.7}
-RUN_DIR=${E06_RUN_DIR:-/tmp}
+# TESTROOM_* is the current name; the historical E06_* name is a fallback.
+BUILD=${TESTROOM_BUILD:-${E06_BUILD:-}}
+[ -n "$BUILD" ] || { echo "runtime_probe: TESTROOM_BUILD not set" >&2; exit 1; }
+RUNTIME=${TESTROOM_RUNTIME:-${E06_RUNTIME:-}}
+[ -n "$RUNTIME" ] || { echo "runtime_probe: TESTROOM_RUNTIME not set" >&2; exit 1; }
+STDLIB=${TESTROOM_STDLIB:-${E06_STDLIB:-/usr/local/lib/python2.7}}
+RUN_DIR=${TESTROOM_RUN_DIR:-${E06_RUN_DIR:-/tmp}}
 OUT=$RUN_DIR/runtime_probe.txt
 : > "$OUT"
 
@@ -34,8 +37,8 @@ if [ -f /etc/openmt2/build-info ]; then
   bi_base=$(sed -n 's/^base_digest=//p' /etc/openmt2/build-info)
   bi_snap=$(sed -n 's/^snapshot_date=//p' /etc/openmt2/build-info)
   bi_plat=$(sed -n 's/^platform=//p' /etc/openmt2/build-info)
-  if [ -n "${E07_RECIPE_KEY:-}" ] && [ "$bi_recipe" != "$E07_RECIPE_KEY" ]; then
-    err "image recipe_key '$bi_recipe' != expected '$E07_RECIPE_KEY'"
+  if [ -n "${TESTROOM_RECIPE_KEY:-}" ] && [ "$bi_recipe" != "$TESTROOM_RECIPE_KEY" ]; then
+    err "image recipe_key '$bi_recipe' != expected '$TESTROOM_RECIPE_KEY'"
   fi
   emit "image_recipe: recipe_key=$bi_recipe base_digest=$bi_base snapshot_date=$bi_snap platform=$bi_plat"
 else
@@ -111,8 +114,8 @@ else
 fi
 
 # --- SDL / EGL / GLES / Vulkan window probe --------------------------------
-probe_src=$CI_DIR/e07_sdl_probe.c
-probe_bin=$RUN_DIR/e07_sdl_probe
+probe_src=$CI_DIR/testroom_sdl_probe.c
+probe_bin=$RUN_DIR/testroom_sdl_probe
 cflags=$(pkg-config --cflags sdl2 egl vulkan 2>/dev/null || true)
 libs=$(pkg-config --libs sdl2 egl vulkan 2>/dev/null || true)
 [ -n "$libs" ] || libs="-lSDL2 -lEGL -lvulkan"

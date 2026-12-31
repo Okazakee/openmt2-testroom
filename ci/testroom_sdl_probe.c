@@ -1,6 +1,6 @@
-/* e07_sdl_probe.c — bounded SDL window/context/present probe (E07 P4, Pono F-10).
+/* testroom_sdl_probe.c — bounded SDL window/context/present probe (E07 P4, Pono F-10).
  *
- *   e07_sdl_probe gl|gles|vk
+ *   testroom_sdl_probe gl|gles|vk
  *
  * Creates a real SDL window on the current display (Xvfb or a real session),
  * creates the API context through SDL's normal path (no forced SDL video
@@ -258,6 +258,6 @@ int main(int argc, char **argv)
     if (!strcmp(mode, "gl")) return run_gl(0);
     if (!strcmp(mode, "gles")) return run_gl(1);
     if (!strcmp(mode, "vk")) return run_vk();
-    printf("usage: e07_sdl_probe gl|gles|vk\n");
+    printf("usage: testroom_sdl_probe gl|gles|vk\n");
     return 2;
 }

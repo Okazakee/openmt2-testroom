@@ -1,9 +1,9 @@
 #!/usr/bin/env python2.7
 # Unit-style check of the 3C clip-clock wrap policy (E07-R2-07).
 #
-# Reads pack/testroom/testroom.py, pulls E07_ANIM_WRAP / E07_TICK_DT out of
+# Reads pack/testroom/testroom.py, pulls TESTROOM_ANIM_WRAP / TESTROOM_TICK_DT out of
 # its syntax tree and executes only the two pure helpers of the 600 s clip
-# wrap (e07_advance_clip_time, e07_clip_switch) in an empty namespace: the
+# wrap (testroom_advance_clip_time, testroom_clip_switch) in an empty namespace: the
 # pack entry cannot be imported here (it creates the window at module level).
 # No automated scenario reaches the wrap (the longest committed replay is 327
 # ticks = 10.9 s), so this is the check for the wrap tick itself: the clip
@@ -47,12 +47,13 @@ def function(name):
     raise SystemExit("function %s not found in %s" % (name, SCENE))
 
 
-WRAP = constant("E07_ANIM_WRAP")
-DT = constant("E07_TICK_DT")
-NAMESPACE = {"E07_ANIM_WRAP": WRAP}
-exec(function("e07_advance_clip_time") + "\n" + function("e07_clip_switch"), NAMESPACE)
-advance = NAMESPACE["e07_advance_clip_time"]
-switch = NAMESPACE["e07_clip_switch"]
+WRAP = constant("TESTROOM_ANIM_WRAP")
+DT = constant("TESTROOM_TICK_DT")
+NAMESPACE = {"TESTROOM_ANIM_WRAP": WRAP}
+exec(function("testroom_advance_clip_time") + "\n"
+     + function("testroom_clip_switch"), NAMESPACE)
+advance = NAMESPACE["testroom_advance_clip_time"]
+switch = NAMESPACE["testroom_clip_switch"]
 
 checks = []
 
@@ -62,8 +63,8 @@ def check(name, cond, note=""):
 
 
 # 0. the scene still calls the helpers (the policy is the one in the pack)
-check("scene calls e07_clip_switch(wrapped, want_key, motion_key)",
-      "switch_to = e07_clip_switch(wrapped, want_key, self.motion_key)" in SOURCE)
+check("scene calls testroom_clip_switch(wrapped, want_key, motion_key)",
+      "switch_to = testroom_clip_switch(wrapped, want_key, self.motion_key)" in SOURCE)
 check("scene no longer resets motion_key on the wrap",
       "self.motion_key = None\n        want_key" not in SOURCE)
 
