@@ -10,7 +10,7 @@ python3 testroom_driver.py selftest
 python3 testroom_driver.py selftest-c3
 ```
 
-For isolated runs use `ci/testroom_ci_headless.sh <gl|vk|gles>` with the provisioned headless image. The host runner uses a display session and network isolation; the Docker wrapper starts Xvfb, disables network, checks the runtime, protects source/build/pack/golden paths read-only, and gives each run its own writable output. Image provisioning is an explicit online step. The runner never builds or pulls an image implicitly.
+For isolated runs use `ci/testroom_ci_headless.sh <gl|vk|gles>` with the headless image already provisioned: run `bash ci/build_headless_image.sh` first (an explicit online step). The wrapper does not build or pull the image on demand. The host runner uses a display session and network isolation; the Docker wrapper starts Xvfb, disables network, checks the runtime, protects source/build/pack/golden paths read-only, and gives each run its own writable output.
 
 | Variable | Purpose |
 |---|---|
@@ -32,6 +32,7 @@ The client exposes `testroom_selftest` and `testroom_run` when configured with t
 
 ```bash
 cmake -S /path/to/client-source -B /path/to/client-build \
+  -DBUILD_TESTS=ON \
   -DTESTROOM_HARNESS=/path/to/openmt2-testroom \
   -DTESTROOM_GOLDEN_DIR=/path/to/openmt2-testroom/goldens \
   -DTESTROOM_RUN_DIR=/path/to/writable/results \

@@ -527,7 +527,7 @@ SCENARIOS = {
 
 
 # ===========================================================================
-# 3C scene (interactive / replay) - Stage A part 2.
+# 3C scene (interactive / replay).
 #
 # ONE scene, two entry modes selected by OPENMT2_TESTROOM_MODE:
 #   interactive  real window, real input through the window callbacks, real
@@ -540,7 +540,7 @@ SCENARIOS = {
 #                wndMgr.Run* (the same window-manager path as the platform
 #                input); no Python handler is ever called directly.
 #
-# Input seam (design D1) - one route, the window callbacks only:
+# Input seam: one route, the window callbacks only:
 #   OnKeyDown/OnKeyUp maintain the held-key set, OnMouseLeftButtonDown
 #   captures the drag and anchors it at the current pointer position,
 #   OnMouseLeftButtonUp and OnFocusLost release it, OnFocusLost also clears
@@ -548,7 +548,7 @@ SCENARIOS = {
 #   wndMgr.GetMousePosition() (there is no OnMouseMove script callback), so
 #   pointer motion before the button down and hover motion never orbit.
 #
-# Camera (design D5) - written ONLY with app.SetCenterPosition + app.SetCamera
+# Camera: written ONLY with app.SetCenterPosition + app.SetCamera
 #   and read back with app.GetCamera / grp.GetCameraPosition /
 #   grp.GetTargetPosition; grp.SetEyeCamera is never called here.  The client
 #   camera is applied by CPythonApplication::Process before OnUIUpdate, so a
@@ -616,8 +616,8 @@ TESTROOM_SEQUENCE = testroom_env("SEQUENCE", "")
 # e07-3c-* strings stay readable when loading archived replay data/traces.
 TESTROOM_SEQUENCE_SCHEMA = "testroom-3c-replay-1"
 LEGACY_SEQUENCE_SCHEMA = "e07-3c-replay-1"
-# Stage B: deterministic state trace of an automated run, written next to the
-# captures (D6): $RUN_DIR/state/<scenario>.json.  Schema version is part of the
+# Deterministic state trace of an automated run, written next to the
+# captures: $RUN_DIR/state/<scenario>.json.  Schema version is part of the
 # contract the driver validates.
 TESTROOM_TRACE_SCHEMA = "testroom-3c-trace-1"
 LEGACY_TRACE_SCHEMA = "e07-3c-trace-1"
@@ -753,7 +753,7 @@ def testroom_advance_clip_time(anim_time, dt):
 def testroom_clip_switch(wrapped, want_key, motion_key):
     """Key to bind on this tick, or None to keep the clip that is playing.
 
-    D1: a clip switch happens only at a strictly increasing local time (a
+    Rule: a clip switch happens only at a strictly increasing local time (a
     switch at a non-increasing local time blends the incoming clip with the
     rest pose).  On the tick where the clock wraps the clip that is playing is
     kept and the decision is re-armed on the next tick, whose local time is
@@ -853,7 +853,7 @@ def testroom_check_camera(tick, submitted, cam, eye, tgt):
     """Fail closed when the engine camera does not match the submission.
 
     Verifies, on every tick, the target height, the centre x/y signs and the
-    eye position implied by the submitted tuple (D5: eye/target height and
+    eye position implied by the submitted tuple (eye/target height and
     coordinate signs checked before the HUD is drawn).
     """
     sx, sy, distance, pitch, rotation = submitted
@@ -881,7 +881,7 @@ def testroom_check_camera(tick, submitted, cam, eye, tgt):
                            % (tick, "; ".join(problems)))
 
 
-# --- Stage B: deterministic observation helpers ----------------------------
+# --- deterministic observation helpers ------------------------------------
 
 def testroom_r6(value):
     """Round a measured value to 6 decimals for the deterministic trace."""
@@ -1264,7 +1264,7 @@ class Scene3CWindow(object):
         if sequence:
             for entry in sequence.get("captures", []):
                 self.captures_by_tick.setdefault(entry["tick"], []).append(entry)
-        # --- Stage B observation: the deterministic trace (D6) ---
+        # --- deterministic observation: state trace ---
         self.obs_edges = []          # edges seen since the last tick snapshot
         self.trace_ticks = []
         self.capture_log = []
@@ -1477,7 +1477,7 @@ class Scene3CWindow(object):
                  self.renders, self.captures))
 
     def record_tick(self, tick, dt, attempt, applied, eye, target, cam):
-        """One deterministic tick record of the D6 trace (rounded, no clock)."""
+        """One deterministic tick record of the state trace (rounded, no clock)."""
         observed = self.obs_edges
         self.obs_edges = []
         if self.mode == "replay":
@@ -1601,7 +1601,7 @@ class Scene3CWindow(object):
             self.captures += 1
 
 
-# --- Stage B: named assertions and the deterministic trace ----------------
+# --- named assertions and the deterministic trace -------------------------
 
 TESTROOM_TOL_POS = 0.01           # units, float32 world matrix vs submitted
 TESTROOM_TOL_YAW = 0.05           # degrees, matrix-derived yaw vs submitted
@@ -1648,7 +1648,7 @@ def testroom_finalize(window, sequence, error):
         [int(window.framebuffer[0]), int(window.framebuffer[1])], 0,
         list(window.framebuffer) == [TESTROOM_SCREEN_W, TESTROOM_SCREEN_H])
 
-    # camera: the visible target lags the actor by one frame (D5), the eye and
+    # camera: the visible target lags the actor by one frame, the eye and
     # the distance/pitch/rotation/height are the tuple submitted this tick
     lag_bad = []
     cam_bad = []

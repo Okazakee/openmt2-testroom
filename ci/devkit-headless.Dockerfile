@@ -47,7 +47,7 @@ RUN --mount=type=bind,source=devkit-headless.lock,target=/tmp/devkit-headless.lo
       "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian/${SNAPSHOT_DATE} bookworm main" \
       "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian-security/${SNAPSHOT_DATE} bookworm-security main" \
       > /etc/apt/sources.list; \
-    printf 'Acquire::Check-Valid-Until "false";\n' > /etc/apt/apt.conf.d/99-e07-snapshot; \
+    printf 'Acquire::Check-Valid-Until "false";\n' > /etc/apt/apt.conf.d/99-testroom-snapshot; \
     apt-get update; \
     pkgs="$(sed -n '/^\[packages\]$/,$p' /tmp/devkit-headless.lock | grep -vE '^\[|^#|^$' | tr '\n' ' ')"; \
     apt-get install -y --no-install-recommends ${pkgs}; \

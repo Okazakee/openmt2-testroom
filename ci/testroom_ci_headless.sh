@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# testroom_ci_headless.sh — headless CI (owner option B: Xvfb in the devkit).
+# testroom_ci_headless.sh — headless CI (Xvfb in the devkit image).
 #
 # From the laptop host (one backend, own container, offline):
 #   bash ci/testroom_ci_headless.sh <gl|vk|gles> [testroom_ci.sh options...]
 #   e.g. testroom_ci_headless.sh vk --artifacts ~/openmt2/evidence-out
 #
-# Outer mode (host): builds the local derived image openmt2-devkit-headless:local
-# from ci/devkit-headless.Dockerfile if it is missing (never pushed), then runs
-# this same script inside the container (TESTROOM_HEADLESS_INNER=1) as the host
+# Outer mode (host): requires the local derived image openmt2-devkit-headless:local
+# to be provisioned already with `bash ci/build_headless_image.sh` (online; it is
+# never built or pulled here, never pushed), then runs this same script inside
+# the container (TESTROOM_HEADLESS_INNER=1) as the host
 # uid:gid. The workspace is mounted at the neutral container root CROOT
 # (/workspace/openmt2, independent of the host user and OPENMT2_ROOT); one
 # path map (map_path) translates argv, env and mounts. Container isolation and
@@ -209,7 +210,7 @@ if [ "${TESTROOM_HEADLESS_INNER:-}" != 1 ]; then
     done
   fi
 
-  # P4: the run path never builds or pulls. The image must be preloaded and
+  # the run path never builds or pulls. The image must be preloaded and
   # its recipe key (sha256 of Dockerfile + lock) must match this checkout;
   # online provisioning is ci/build_headless_image.sh, run explicitly.
   if ! bash "$CI_DIR/build_headless_image.sh" --check >/dev/null 2>&1; then
@@ -417,7 +418,7 @@ unset WAYLAND_DISPLAY WAYLAND_SOCKET XDG_SESSION_TYPE SDL_VIDEODRIVER SDL_VIDEO_
 export XDG_RUNTIME_DIR=/tmp/testroom-xdg-runtime
 mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 
-# offline (P1): the isolation boundary is `docker --network none` under the
+# offline boundary: the isolation boundary is `docker --network none` under the
 # default docker seccomp profile.  Headless mode never relies on `unshare -rn`
 # inside the container: it passes --no-unshare explicitly and proves the
 # boundary with ci/isolation_probe.py, which fails the run unless the
@@ -448,7 +449,7 @@ for a in "$@"; do
 done
 if [ -n "$ART" ]; then mkdir -p "$ART" 2>/dev/null || true; fi
 
-# read-only proof (P2): every read-only tree must refuse a write with EROFS and
+# read-only proof: every read-only tree must refuse a write with EROFS and
 # every writable leaf must accept one; fail closed before any test runs.
 ro_args=(--ro "workspace=$ROOT" --ro "harness=$TESTROOM_HARNESS" --ro "pack=$TESTROOM_HARNESS/pack"
          --ro "goldens=$TESTROOM_GOLDEN_DIR" --ro "build=$TESTROOM_BUILD" --ro "runtime=$TESTROOM_RUNTIME"
@@ -466,7 +467,7 @@ fi
 
 echo "== testroom_ci_headless label=$label display=$DISPLAY xvfb_pid=$XVFB_PID offline=$offline_mode"
 
-# runtime/EGL/GL/GLES/Vulkan declaration probe (P4): NEEDED/ldd inventory of
+# runtime/EGL/GL/GLES/Vulkan declaration probe: NEEDED/ldd inventory of
 # the built binary, pinned package inventory, renderer/tool versions, effective
 # fonts, runtime and embedded Python hashes, and the SDL window probe for GL,
 # GLES (EGL) and Vulkan. Fail closed before any test runs (exit 2).

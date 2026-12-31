@@ -119,7 +119,7 @@ python3 -c 'import PIL' 2>/dev/null || die "Pillow (PIL) is not importable by py
 [ -d "$STDLIB" ] || die "CPython 2.7 stdlib not found: $STDLIB (set TESTROOM_STDLIB)"
 [ -d "$PACK" ] || die "pack folder not found: $PACK (TESTROOM_HARNESS=$HARNESS)"
 [ -d "$RUNTIME" ] || die "runtime libs not found: $RUNTIME (set TESTROOM_RUNTIME or check OPENMT2_ROOT=$ROOT)"
-# pack manifest + fixture checksums are verified before launch (P4)
+# pack manifest + fixture checksums are verified before launch
 for k in version host entry; do
   grep -qE "^[[:space:]]*$k[[:space:]]*=" "$PACK/testroom/manifest" 2>/dev/null \
     || die "pack manifest $PACK/testroom/manifest is missing '$k'"
@@ -218,7 +218,7 @@ archive() {
       "$ARTIFACT_DIR/frozen-clip-negative/" 2>/dev/null || true
   fi
   local d f s
-  # state/ holds the D6 traces ($RUN_DIR/state/<scenario>.json): the trace is
+  # state/ holds the state traces ($RUN_DIR/state/<scenario>.json): the trace is
   # the deterministic contract of the 3C suite and travels with the bundle
   for d in frames logs state; do
     if [ -d "$RUN_DIR/$d" ]; then

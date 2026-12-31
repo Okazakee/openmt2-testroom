@@ -651,8 +651,8 @@ C3_TICK_KEYS = ("index", "dispatched", "dropped", "observed", "pointer", "held",
 class C3Model(object):
     """Independent state machine of the replay scene (documented rules only).
 
-    Constants and update order come from the design (D1/D5) and the Stage A2
-    scene documentation: fixed 1/30 s tick, WASD relative to the camera yaw,
+    Constants and update order come from the scene documentation:
+    fixed 1/30 s tick, WASD relative to the camera yaw,
     Shift run 260 u/s else walk 120 u/s, yaw 0 faces -Y and turns at 540 deg/s
     to the movement direction (shortest angle), box footprint half extent 34
     with at most 4-unit substeps and axis-separated edge slide against the
@@ -875,7 +875,7 @@ class C3Model(object):
             wrapped = True
         want_key = 1 if self.moving else 0
         # a clip switch at a non-increasing local time blends the incoming clip
-        # with the rest pose (D1): the wrap tick keeps the clip that is playing
+        # with the rest pose: the wrap tick keeps the clip that is playing
         # and the switch is re-armed on the next, strictly increasing tick
         if not wrapped and want_key != self.motion_key:
             self.motion_key = want_key
@@ -1241,7 +1241,7 @@ C3_LOG_CHECKS = {
 # Similarity / sample floors per c3 scenario.  Rule: the core scenario floors apply
 # unchanged (TOLERANCE=2 per channel, MIN_SIMILARITY=99.5 % of pixels,
 # SAMPLE_TOLERANCE=1 LSB on the exact probes).  Every c3 frame is flat-coloured
-# (no text, no glyph-edge blend); measured in Stage B2: same-backend re-run is
+# (no text, no glyph-edge blend); measured: same-backend re-run is
 # bit-identical (0 differing pixels, 100.000 %) and every backend (VK, GLES)
 # matches the GL golden at 100.000 % (0 differing pixels).  The floors stay at
 # the core scenario values, never lowered.
@@ -1325,7 +1325,7 @@ def c3_sequence_paths(name):
 
 
 def validate_c3_trace(doc, scenario, sequence, seq_sha):
-    """Independent validation of the D6 trace schema and identity."""
+    """Independent validation of the state trace schema and identity."""
     problems = []
     if not isinstance(doc, dict):
         return ["trace is not a JSON object"]
@@ -4549,7 +4549,7 @@ def selftest_native_promotion():
         (gdir_d / "c3_native_map.png").write_bytes(
             (stage / "c3_native_map.png").read_bytes())
         (gdir_d / NATIVE_PROMOTE_JOURNAL).write_text(json.dumps(
-            {"schema": "testroom-native-golden-journal-1", "id": jid,
+            {"schema": "e06-native-golden-journal-1", "id": jid,
              "entries": entries}))
         state, detail = recover_native_promotion(gdir_d)
         checks.append(("recover: journal without durable manifest rolls back",
@@ -4571,10 +4571,10 @@ def selftest_native_promotion():
                             "sha256": new_sha,
                             "bytes": manifest["candidates"][name]["bytes"]})
         (gdir_k / NATIVE_PROMOTE_JOURNAL).write_text(json.dumps(
-            {"schema": "testroom-native-golden-journal-1", "id": jid,
+            {"schema": "e06-native-golden-journal-1", "id": jid,
              "entries": entries}))
         (gdir_k / NATIVE_PROMOTE_MANIFEST).write_text(json.dumps(
-            {"schema": "testroom-native-golden-promotion-1", "journal_id": jid,
+            {"schema": "e06-native-golden-promotion-1", "journal_id": jid,
              "promoted": dict((n, {"sha256": manifest["candidates"][n]["sha256"],
                                    "bytes": manifest["candidates"][n]["bytes"]})
                               for n in colors)}))
@@ -4636,8 +4636,8 @@ def detail_mentions(detail, needle):
 # journal + durable manifest make the multi-file publication recoverable, and
 # a promotion in progress or needing recovery refuses to start another.
 # ---------------------------------------------------------------------------
-NATIVE_STAGE_SCHEMA = "testroom-native-golden-stage-1"
-FIXTURE_STAGE_SCHEMA = "testroom-fixture-golden-stage-1"
+NATIVE_STAGE_SCHEMA = "e06-native-golden-stage-1"
+FIXTURE_STAGE_SCHEMA = "e06-fixture-golden-stage-1"
 NATIVE_PROMOTE_LOCK = ".promote.lock"
 NATIVE_PROMOTE_JOURNAL = ".promote-journal.json"
 NATIVE_PROMOTE_MANIFEST = "promotion-manifest.json"
@@ -5028,7 +5028,7 @@ def promote_native_goldens(manifest_path, golden_dir, approved_sha, fault=None):
             "had_previous": had_prev, "previous_sha256": prev_sha,
             "sha256": item["sha256"], "bytes": item["bytes"],
         })
-    journal = {"schema": "testroom-native-golden-journal-1", "id": journal_id,
+    journal = {"schema": "e06-native-golden-journal-1", "id": journal_id,
                "manifest_sha256": actual_sha, "entries": entries}
     ops = []
 
@@ -5059,7 +5059,7 @@ def promote_native_goldens(manifest_path, golden_dir, approved_sha, fault=None):
             os.replace(golden_dir / entry["temp"], golden_dir / entry["target"])
             _fsync_dir(golden_dir)
             step("after_replace:%s" % entry["scenario"])
-        manifest = {"schema": "testroom-native-golden-promotion-1",
+        manifest = {"schema": "e06-native-golden-promotion-1",
                     "journal_id": journal_id, "manifest_sha256": actual_sha,
                     "approved_sha256": approved,
                     "promoted": {e["scenario"]: {"sha256": e["sha256"],
@@ -5574,7 +5574,7 @@ def main():
         approved_sha = args[idx + 1]
         del args[idx:idx + 2]
     names = args or (SCENARIOS + C3_SCENARIOS)
-    # strict expectation schema (P6): a typo or malformed declaration fails
+    # strict expectation schema: a typo or malformed declaration fails
     # before any client process is started
     errors = validate_expectations()
     if errors:

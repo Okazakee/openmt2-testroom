@@ -2,7 +2,7 @@
 
 ## Compatible source revisions
 
-The integration snapshot below is the baseline for review. Check out the exact commits when reproducing reported results; branch heads can advance.
+The integration snapshot below is the current pinned baseline. Check out the exact commits when reproducing reported results; branch heads can advance.
 
 | Repository | Branch | Commit |
 |---|---|---|
@@ -82,8 +82,8 @@ The following summarizes previously recorded runs; the latest testroom documenta
 | Default suite | 13/13 on each backend | All three at earlier merged snapshot; GL rerun after final cleanup |
 | Native scenarios | 3/3 on each backend + frozen-animation negative | All three at earlier merged snapshot; GL rerun after final cleanup |
 | Rendering fixtures + text | 7/7 on each backend | After fixing terrain time-of-day determinism |
-| Driver selftests | 131 pass | Final reconciliation |
-| Pack and golden checksums | 75/75 and 22/22 | Final reconciliation |
+| Driver selftests | 131 pass | Current pinned tuple |
+| Pack and golden checksums | 75/75 and 22/22 | Current pinned tuple |
 | Client CTest integration | 2/2 pass | Final test names; no skip |
 | Desktop smoke | Vulkan game and native scene | Full itemised GL/GLES desktop gate not completed |
 

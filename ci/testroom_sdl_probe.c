@@ -1,4 +1,4 @@
-/* testroom_sdl_probe.c — bounded SDL window/context/present probe (Pono F-10).
+/* testroom_sdl_probe.c — bounded SDL window/context/present probe.
  *
  *   testroom_sdl_probe gl|gles|vk
  *

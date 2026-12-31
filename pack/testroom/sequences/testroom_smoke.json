@@ -1,7 +1,7 @@
 {
   "schema": "testroom-3c-replay-1",
   "sequence": "testroom_smoke",
-  "doc": "Stage A replay smoke: hover (no orbit), hold W to walk, release, then a left-button drag orbit. Hook smoke only: the four c3_* scenarios and their checkpoints/traces live in the c3_* sequences.",
+  "doc": "Replay smoke: hover (no orbit), hold W to walk, release, then a left-button drag orbit. Hook smoke only: the four c3_* scenarios and their checkpoints/traces live in the c3_* sequences.",
   "dt": 0.03333333333333333,
   "captures": [
     {"tick": 10, "id": "move", "name": "testroom_smoke_move.tga"},

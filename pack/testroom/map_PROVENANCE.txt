@@ -10,6 +10,6 @@ existing synthetic pack/testroom/tile.tga.
 
 map and map_open differ only in attr.atr (the block bit rows are zeroed
 in map_open). Regenerate with:
-  python3 tools/make_map_tile.py
-  python3 tools/make_map_tile.py --check
+  python3 tools/make_map_tile.py           # write the committed fixtures
+  python3 tools/make_map_tile.py --check   # verify committed fixtures
 and refresh ci/pack.SHA256SUMS with the README command in the same commit.

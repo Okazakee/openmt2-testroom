@@ -1,5 +1,5 @@
 Rendering fixtures, part 1: multi-material mesh, alpha-test cutout,
-alpha-blend surface, lighting).
+alpha-blend surface, lighting.
 
 All assets listed here are original, procedurally generated synthetic content
 written byte-for-byte by the generators under tools/ (Python standard library
