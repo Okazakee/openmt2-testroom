@@ -73,8 +73,9 @@
 #            TESTROOM_HARNESS, TESTROOM_RUNTIME, OPENMT2_ROOT.
 # CTest / caller overrides (TESTROOM_BUILD, TESTROOM_RUN_DIR, TESTROOM_GOLDEN_DIR, TESTROOM_STDLIB,
 # TESTROOM_TIMEOUT, TESTROOM_HARNESS, TESTROOM_RUNTIME) are forwarded into the container with
-# their paths mapped. (For CTest: cmake -DE06_TESTROOM_HEADLESS=ON
-# -DE06_TESTROOM_HARNESS=<harness>; E06_TESTROOM_* become these variables.)
+# their paths mapped. (For CTest: cmake -DTESTROOM_HEADLESS=ON
+# -DTESTROOM_HARNESS=<harness>; the deprecated E06_TESTROOM_* aliases are still
+# accepted and become these variables.)
 set -uo pipefail
 
 CI_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -141,7 +142,7 @@ if [ "${TESTROOM_HEADLESS_INNER:-}" != 1 ]; then
   CROOT=/workspace/openmt2
   HARNESS=$(canon "${TESTROOM_HARNESS:-$ROOT/projects/e06-testroom}")
   RUNTIME=$(canon "${TESTROOM_RUNTIME:-$ROOT/builds/devkit-dist/runtime}")
-  GOLDEN_DIR=$(canon "${TESTROOM_GOLDEN_DIR:-$ROOT/test-results/e06-golden}")
+  GOLDEN_DIR=$(canon "${TESTROOM_GOLDEN_DIR:-$ROOT/test-results/testroom-golden}")
   # TESTROOM_STDLIB defaults to the in-image CPython 2.7 stdlib; a host path is only
   # mounted when the caller explicitly set TESTROOM_STDLIB (it must exist on the
   # host).  Never forward the image-internal default as a host bind: the host
@@ -349,7 +350,7 @@ fi
 ROOT=${OPENMT2_ROOT:-$HOME/openmt2}
 export OPENMT2_ROOT="$ROOT"
 export TESTROOM_HARNESS="${TESTROOM_HARNESS:-$ROOT/projects/e06-testroom}"
-export TESTROOM_GOLDEN_DIR="${TESTROOM_GOLDEN_DIR:-$ROOT/test-results/e06-golden}"
+export TESTROOM_GOLDEN_DIR="${TESTROOM_GOLDEN_DIR:-$ROOT/test-results/testroom-golden}"
 export TESTROOM_STDLIB="${TESTROOM_STDLIB:-/usr/local/lib/python2.7}"
 export TESTROOM_RUNTIME="${TESTROOM_RUNTIME:-$ROOT/builds/devkit-dist/runtime}"
 HARNESS_CI="$TESTROOM_HARNESS/ci"

@@ -47,8 +47,8 @@ commits and the reproduction procedure are in `REPRODUCE.md`.
 
 ## Identifiers (old -> new)
 
-P3-6 renamed the internal project identifiers to descriptive names. Old names
-have no file aliases (every caller in this repository was updated); the
+P3-6 and R2 renamed the internal project identifiers to descriptive names. Old
+names have no file aliases (every caller in this repository was updated); the
 compatibility rules that do exist are listed at the end.
 
 | Old | New | Scope |
@@ -62,9 +62,12 @@ compatibility rules that do exist are listed at the end.
 | `pack/testroom/e07_actor.gr2`, `e07_actor_idle.gr2`, `e07_actor_move.gr2` | `actor.gr2`, `actor_idle.gr2`, `actor_move.gr2` | pack actor assets, `actor.msm` / `actor_*.msa` references, `tools/make_actor_gr2.py` |
 | `pack/testroom/sequences/e07_smoke.json` | `pack/testroom/sequences/testroom_smoke.json` | replay smoke sequence (manifest, `ci/pack.SHA256SUMS`, captures `testroom_smoke_{move,orbit}.tga`) |
 | `e07-native-trace-4` | `testroom-native-trace-4` | native trace schema written by the scene and required by a fresh `run`/`accept` |
+| `e07-3c-replay-1`, `e07-native-replay-1`, `e07-3c-trace-1` | `testroom-3c-replay-1`, `testroom-native-replay-1`, `testroom-3c-trace-1` | replay sequence and 3C trace schemas: committed sequences and fresh traces use the new names, the old strings stay readable on input |
 | `OPENMT2_E07_MODE` | `OPENMT2_TESTROOM_MODE` | scene entry mode; the old name is a deprecated alias (one-line warning) |
+| `OPENMT2_E07_SEQUENCE`, `OPENMT2_E07_MUTATE`, `OPENMT2_E07_BREAK`, `OPENMT2_E07_TICKS`, `OPENMT2_E07_SHOT`, `OPENMT2_E07_FAIL_AFTER_CREATE`, `OPENMT2_E07_MAP` | `OPENMT2_TESTROOM_SEQUENCE`, `OPENMT2_TESTROOM_MUTATE`, `OPENMT2_TESTROOM_BREAK`, `OPENMT2_TESTROOM_TICKS`, `OPENMT2_TESTROOM_SHOT`, `OPENMT2_TESTROOM_FAIL_AFTER_CREATE`, `OPENMT2_TESTROOM_MAP` | 3C scene controls; the old `OPENMT2_E07_*` names are deprecated aliases (one-line warning). `OPENMT2_TESTROOM_MUTATE` / `OPENMT2_TESTROOM_BREAK` are shared with the legacy E06 negative controls: legacy mode reads them as boolean flags (`1`/`true`), the 3C scene reads `MUTATE=draw/pose` |
 | `E06_RUN_DIR`, `E06_GOLDEN_DIR`, `E06_BUILD`, `E06_STDLIB`, `E06_TIMEOUT`, `E06_HARNESS`, `E06_RUNTIME`, `E06_LABEL`, `E06_RUN_ID`, `E06_HEADLESS_IMAGE`, `E06_HEADLESS_INNER`, `E06_XVFB_DISPLAY`, `E06_XVFB_SCREEN` | same names with `TESTROOM_` | driver and CI knobs; the old `E06_*` names are accepted as fallbacks |
 | `E07_RUNTIME`, `E07_STDLIB`, `E07_RUN_DIR` | `TESTROOM_RUNTIME`, `TESTROOM_STDLIB`, `TESTROOM_RUN_DIR` | launcher knobs; the old names are accepted as fallbacks |
+| default paths `test-results/e06-ci-<label>`, `test-results/testroom-golden`, `test-results/testroom-run/lib_real` | `test-results/testroom-ci-<label>`, `test-results/testroom-golden`, `test-results/testroom-run/lib_real` | driver, CI and launcher defaults (the VM keeps its own explicit overrides) |
 | scene helpers `e07_*`, constants `E07_*` | `testroom_*`, `TESTROOM_*` | `pack/testroom/testroom.py` internals (`tools/check_clip_wrap.py` follows) |
 
 Kept on purpose (not renamed):
@@ -72,27 +75,30 @@ Kept on purpose (not renamed):
 - the E06/E07 historical record in `REPRODUCE.md`, the `E06` / `E07 3C`
   scenario family labels and the `c3_*` scenario and witness names (3C is the
   genre term; `c3_*` is descriptive);
-- the committed sequence schemas `e07-3c-replay-1`, `e07-native-replay-1` and
-  the replay trace schema `e07-3c-trace-1` (embedded in committed pack
-  sequences and archived evidence);
-- the remaining scene control variables `OPENMT2_E07_SEQUENCE`,
-  `OPENMT2_E07_TICKS`, `OPENMT2_E07_SHOT`, `OPENMT2_E07_MUTATE`,
-  `OPENMT2_E07_BREAK`, `OPENMT2_E07_FAIL_AFTER_CREATE`, `OPENMT2_E07_MAP`
-  (`OPENMT2_TESTROOM_MUTATE` / `OPENMT2_TESTROOM_BREAK` are different, existing
-  legacy-E06 controls and must not collide with them);
+- the deprecated aliases: `OPENMT2_E07_MODE` and the `OPENMT2_E07_*` scene
+  controls, the `E06_*` / `E07_*` driver, CI and launcher knobs, the client
+  `E06_TESTROOM_*` CMake cache variables and the client CTest/helper old names
+  (`e06_testroom_*`, `cmake/e06_testroom_ctest.sh`; renamed to `testroom_*`);
 - path conventions outside this repository: the harness directory
-  `projects/e06-testroom`, `test-results/e06-run`, `test-results/e06-golden`,
-  `test-results/e06-m4-*-headless`, `builds/e07-<backend>`, and the client-side
-  CTest names `e06_testroom_selftest` / `e06_testroom_run` with the cmake
-  variables `E06_TESTROOM_HARNESS` / `E06_TESTROOM_HEADLESS`.
+  `projects/e06-testroom`, `test-results/e06-m4-*-headless`,
+  `builds/e07-<backend>` and the launcher default
+  `test-results/e07-3c-<mode>-<timestamp>-<pid>`.
 
 Compatibility:
 
 - old trace schema names `e07-native-trace-1..4` are readable (read-only)
   through `python3 testroom_driver.py archive-check <scenario> <trace.json>`;
   a fresh run/accept requires `testroom-native-trace-4`;
-- old env names (`OPENMT2_E07_MODE`, `E06_*`, `E07_RUNTIME/STDLIB/RUN_DIR`)
-  are accepted with the new names preferred; nothing else needed an alias;
+- the historical replay/trace schema strings `e07-3c-replay-1`,
+  `e07-native-replay-1`, `e07-3c-trace-1` are accepted when the scene loader
+  or the driver reads an existing sequence or trace (no per-read warning); new
+  files always write `testroom-3c-replay-1`, `testroom-native-replay-1`,
+  `testroom-3c-trace-1`;
+- old scene control names `OPENMT2_E07_*` (including `OPENMT2_E07_MODE`) are
+  deprecated aliases: the new `OPENMT2_TESTROOM_*` name wins, the old one
+  prints a one-line stderr warning and is stripped from child environments;
+- old knob names (`E06_*`, `E07_RUNTIME/STDLIB/RUN_DIR`) are accepted with
+  the new names preferred;
 - the `goldens/` bytes, the scenario names and the default 13-scenario list
   did not change with the rename.
 
@@ -114,15 +120,15 @@ and the CI and launcher preflight verify every entry.
   tuple `feat/e07-gating`). Both build flavours mount the pack: non-`_DISTRIBUTE`
   builds use `Index.dev`, `_DISTRIBUTE` release/devkit builds use `Index`.
 - Run dir: by default a unique per-invocation directory
-  `~/openmt2/test-results/e06-run-<YYYYMMDDTHHMMSSZ>-<pid>/` (created on
+  `~/openmt2/test-results/testroom-run-<YYYYMMDDTHHMMSSZ>-<pid>/` (created on
   demand) with `lib` (full CPython 2.7 stdlib, default
-  `~/openmt2/test-results/e06-run/lib_real`), `runtime` (devkit shared libs),
+  `~/openmt2/test-results/testroom-run/lib_real`), `runtime` (devkit shared libs),
   `openmt2`, `pack`, `frames/` and the `captures/` directory the client writes
   the captured TGA into. `TESTROOM_RUN_DIR` overrides the default unchanged; the
   3C launcher defaults to `test-results/e07-3c-<mode>-<YYYYMMDDTHHMMSSZ>-<pid>`
   and keeps `--run-dir` / `TESTROOM_RUN_DIR` overrides unchanged, so two concurrent
   or consecutive default invocations never share a run directory.
-- Goldens in `~/openmt2/test-results/e06-golden/<scenario>.png`.
+- Goldens in `~/openmt2/test-results/testroom-golden/<scenario>.png`.
 
 ## Usage
 
@@ -185,8 +191,9 @@ historical `E06_*` names (and the launcher's `E07_RUNTIME` / `E07_STDLIB` /
 |---|---|
 | `TESTROOM_RUN_DIR`, `TESTROOM_GOLDEN_DIR`, `TESTROOM_BUILD`, `TESTROOM_STDLIB`, `TESTROOM_TIMEOUT` | driver overrides (per-backend run dirs/goldens, build path, stdlib, timeout) |
 | `TESTROOM_HARNESS`, `TESTROOM_RUNTIME` | harness checkout (pack source) and devkit runtime library directory |
-| `OPENMT2_TESTROOM_MUTATE=1` | scenario skips one bar / the text draw / the model / the motion control / the input dispatch: visual and state regression control |
-| `OPENMT2_TESTROOM_BREAK=1` | scenario raises inside `OnRender`: callback diagnostics control |
+| `OPENMT2_TESTROOM_MUTATE=1` | legacy E06 scenario skips one bar / the text draw / the model / the motion control / the input dispatch: visual and state regression control |
+| `OPENMT2_TESTROOM_BREAK=1` | legacy E06 scenario raises inside `OnRender`: callback diagnostics control |
+| `OPENMT2_TESTROOM_SEQUENCE`, `OPENMT2_TESTROOM_MUTATE=draw/pose`, `OPENMT2_TESTROOM_BREAK=1`, `OPENMT2_TESTROOM_TICKS`, `OPENMT2_TESTROOM_SHOT`, `OPENMT2_TESTROOM_FAIL_AFTER_CREATE`, `OPENMT2_TESTROOM_MAP` | 3C scene controls (the old `OPENMT2_E07_*` names are deprecated aliases); see "Modes and knobs" |
 | `OPENMT2_TESTROOM_RUN_DIR`, `OPENMT2_TESTROOM_SHOT` (set by the driver per scenario) | the validated run directory and the RELATIVE capture name handed to the client; the client writes `<run_dir>/captures/<name>` |
 
 `TESTROOM_TIMEOUT` is the per-scenario wall-clock cap in seconds (default 120). The slowest
@@ -287,17 +294,17 @@ Exit()`).
 
 ### Modes and knobs
 
-`OPENMT2_TESTROOM_MODE` replaces the historical `OPENMT2_E07_MODE`: the old
-name is still accepted as a deprecated alias (one-line warning on stderr), the
-other `OPENMT2_E07_*` control variables keep their names.
+All scene controls are named `OPENMT2_TESTROOM_*`; their historical
+`OPENMT2_E07_*` names (including `OPENMT2_E07_MODE`) are accepted as deprecated
+aliases: the new name wins, the old one prints one-line stderr warning.
 
 | Variable | Effect |
 |---|---|
 | `OPENMT2_TESTROOM_MODE=interactive` | manual scene: real window, real input, real elapsed time clamped per tick, 2D HUD legend, Esc quits |
 | `OPENMT2_TESTROOM_MODE=replay` | the same scene driven by a committed sequence: fixed 1/30 s tick, no wall clock, no HUD, captures per the sequence schedule |
-| `OPENMT2_E07_SEQUENCE=<name>.json` | replay: the sequence file under `RUN_DIR/pack/testroom/sequences` (no `__file__` inference, no writable fallback, fail closed) |
-| `OPENMT2_E07_TICKS=<N>` | interactive smoke only: bound the loop to N ticks (unbounded when unset) |
-| `OPENMT2_E07_SHOT=<name>.tga` | interactive smoke only: capture on the last bounded tick |
+| `OPENMT2_TESTROOM_SEQUENCE=<name>.json` | replay: the sequence file under `RUN_DIR/pack/testroom/sequences` (no `__file__` inference, no writable fallback, fail closed) |
+| `OPENMT2_TESTROOM_TICKS=<N>` | interactive smoke only: bound the loop to N ticks (unbounded when unset) |
+| `OPENMT2_TESTROOM_SHOT=<name>.tga` | interactive smoke only: capture on the last bounded tick |
 
 Launch (manual, real session):
 
@@ -360,11 +367,11 @@ still refuses to overwrite an existing `captures/<name>.tga` (exit 3).
   cleared between the 2D background and the 3D pass, 2D HUD legend only in
   interactive mode. The E06 `FrameClear` is untouched.
 
-### Sequence schema (`e07-3c-replay-1`, Stage B contract)
+### Sequence schema (`testroom-3c-replay-1`, Stage B contract; the historical `e07-3c-replay-1` string is still accepted on read)
 
 ```json
 {
-  "schema": "e07-3c-replay-1",
+  "schema": "testroom-3c-replay-1",
   "sequence": "c3_move",
   "doc": "what this sequence exercises",
   "dt": 0.03333333333333333,
@@ -393,7 +400,7 @@ is embedded by the client in a triple-quoted string literal when it is loaded,
 so a backslash escape in `testroom.py` is expanded before compilation: use
 `chr(10)`, not `"\n"`.
 
-### Trace (`e07-3c-trace-1`, `$RUN_DIR/state/<scenario>.json`)
+### Trace (`testroom-3c-trace-1`, `$RUN_DIR/state/<scenario>.json`; the historical `e07-3c-trace-1` string is still accepted on read)
 
 Every replay run writes a deterministic trace next to the captures: schema
 version, scenario, relative sequence id + sha256, fixed dt, framebuffer,
@@ -477,9 +484,9 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   (cd pack && find . -type f | sed 's#^\./##' | LC_ALL=C sort | xargs sha256sum) > ci/pack.SHA256SUMS
   ```
 - **Negative controls (scene, never set by the driver for a real run):**
-  `OPENMT2_E07_BREAK=1` drops the first dispatched movement `key_down`
-  (dispatch/state failure, trace records the drop), `OPENMT2_E07_MUTATE=draw`
-  skips the actor draw and `OPENMT2_E07_MUTATE=pose` never binds a motion (the
+  `OPENMT2_TESTROOM_BREAK=1` drops the first dispatched movement `key_down`
+  (dispatch/state failure, trace records the drop), `OPENMT2_TESTROOM_MUTATE=draw`
+  skips the actor draw and `OPENMT2_TESTROOM_MUTATE=pose` never binds a motion (the
   state stays valid, the targeted image check fails).
 - **Replay pointer:** the host SDL pointer is written into the window manager
   every frame, so in replay mode the pointer of record is the one the
@@ -492,7 +499,7 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   headless smoke and the 39 automated runs use Xvfb inside the pinned headless
   image with no display session on the host.
 - Devkit runtime libraries (`builds/devkit-dist/runtime`), the embedded
-  CPython 2.7 stdlib (`test-results/e06-run/lib_real` by default) and a client
+  CPython 2.7 stdlib (`test-results/testroom-run/lib_real` by default) and a client
   built from the E07 tuple (`builds/e07-{gl,vk,gles}/openmt2`).
 - Real desktop manual evidence (controls, focus loss, clean close, GL/GLES/VK
   windows) needs a laptop session with the owner present: run
@@ -633,7 +640,7 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   wrap the call in one `try/finally` that releases held input and deletes the
   instance exactly once, printing `NATIVE teardown created=1 deleted=1
   has_after=0`. Failure injection after creation
-  (`OPENMT2_E07_FAIL_AFTER_CREATE=after_create|after_select`, child only)
+  (`OPENMT2_TESTROOM_FAIL_AFTER_CREATE=after_create|after_select`, child only)
   proves the actor is deleted and no process is leaked in all three entry
   paths (selftest `native teardown ...`). A bounded headless proof is
   `run_testroom.sh --native --ticks 60 --shot native_live.tga` (add
@@ -659,7 +666,7 @@ Named scene assertions (all required by the driver): `framebuffer_dims`,
   The backend is the positional label (not a `--backend` option of the
   wrapper); `--backend` only exists on `run_testroom.sh`. Without
   `TESTROOM_HARNESS` the wrapper reads the default checkout, without
-  `TESTROOM_GOLDEN_DIR` it compares against `test-results/e06-golden`, and without
+  `TESTROOM_GOLDEN_DIR` it compares against `test-results/testroom-golden`, and without
   `TESTROOM_BUILD` it uses the legacy `builds/client-*` binary (no native
   bindings, no readbacks). The tested tuple is pinned in `REPRODUCE.md`.
 - Accept scope (N-07): `accept` is legacy-only, fixture-only or native-only,
@@ -877,17 +884,19 @@ Caller/CTest overrides `TESTROOM_BUILD`, `TESTROOM_RUN_DIR`, `TESTROOM_GOLDEN_DI
 the container with their paths mapped: paths under `OPENMT2_ROOT` become paths
 under `/workspace/openmt2`; paths outside are bind-mounted at the same path
 (read-only for build/goldens/stdlib/harness/runtime, read-write for the run
-dir and the artifact staging dir), so CTest's `E06_TESTROOM_*` settings work
+dir and the artifact staging dir), so CTest's `TESTROOM_*` settings work
 identically headless:
 
 ```cmake
--DE06_TESTROOM_HARNESS=/home/okazakee/openmt2/projects/e06-testroom
--DE06_TESTROOM_HEADLESS=ON
-# (client branch feat/e06-testroom: cmake var E06_TESTROOM_HARNESS, tests
-#  e06_testroom_selftest + e06_testroom_run, SKIP_RETURN_CODE 77; on the host
-#  it calls <harness>/ci/testroom_ci.sh, with HEADLESS=ON it calls
-#  <harness>/ci/testroom_ci_headless.sh <label> --selftest-only|--run-only, ...)
-ctest --test-dir <build> -R '^e06_testroom' --output-on-failure
+-DTESTROOM_HARNESS=/home/okazakee/openmt2/projects/e06-testroom
+-DTESTROOM_HEADLESS=ON
+# (client: cmake vars TESTROOM_HARNESS/TESTROOM_HEADLESS, tests
+#  testroom_selftest + testroom_run, labels testroom;integration,
+#  SKIP_RETURN_CODE 77; the deprecated E06_TESTROOM_* aliases are still
+#  honoured with a STATUS note; on the host it calls <harness>/ci/testroom_ci.sh,
+#  with HEADLESS=ON <harness>/ci/testroom_ci_headless.sh <label>
+#  --selftest-only|--run-only, ...)
+ctest --test-dir <build> -R '^testroom' --output-on-failure
 ```
 
 ## Provenance and licensing

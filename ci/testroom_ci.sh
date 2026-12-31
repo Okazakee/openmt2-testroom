@@ -84,10 +84,10 @@ fi
 ROOT=${OPENMT2_ROOT:-$HOME/openmt2}
 HARNESS=$(knob TESTROOM_HARNESS E06_HARNESS) || HARNESS=$(cd "$SCRIPT_DIR/.." && pwd)
 DRIVER=$HARNESS/testroom_driver.py
-RUN_DIR=$(knob TESTROOM_RUN_DIR E06_RUN_DIR) || RUN_DIR=$ROOT/test-results/e06-ci-$LABEL/run
-GOLDEN_DIR=$(knob TESTROOM_GOLDEN_DIR E06_GOLDEN_DIR) || GOLDEN_DIR=$ROOT/test-results/e06-golden
+RUN_DIR=$(knob TESTROOM_RUN_DIR E06_RUN_DIR) || RUN_DIR=$ROOT/test-results/testroom-ci-$LABEL/run
+GOLDEN_DIR=$(knob TESTROOM_GOLDEN_DIR E06_GOLDEN_DIR) || GOLDEN_DIR=$ROOT/test-results/testroom-golden
 BUILD=$(knob TESTROOM_BUILD E06_BUILD) || BUILD=$ROOT/builds/client-dotnet-scripting/openmt2
-STDLIB=$(knob TESTROOM_STDLIB E06_STDLIB) || STDLIB=$ROOT/test-results/e06-run/lib_real
+STDLIB=$(knob TESTROOM_STDLIB E06_STDLIB) || STDLIB=$ROOT/test-results/testroom-run/lib_real
 # the selected harness (TESTROOM_HARNESS) is both the invocation source and the
 # pack source; runtime libs follow OPENMT2_ROOT unless TESTROOM_RUNTIME overrides.
 PACK=$HARNESS/pack

@@ -103,9 +103,10 @@ Tuple: testroom `bc029d0` (main), client `ab0f680`, neoeter `d7d4db3`; binaries 
 | default suite (13 scenarios) + selftest | `testroom_ci: OK label=gl` | OK label=vk | OK label=gles |
 | native `c3_native_move` / `c3_native_map` / `c3_native_map_open`, `--frozen-clip-negative` | 23/23, 28/28, 29/29; sim 99.992/99.994/99.994; goldens matched | same | same |
 
-CTest integration (`E06_TESTROOM_HARNESS=<testroom>`, `E06_TESTROOM_HEADLESS=ON`, run dir outside the harness
-root): `ctest -R e06` -> 2/2 passed (207 s): `e06_testroom_selftest` and `e06_testroom_run` ran (not skipped)
-against `ci/testroom_ci_headless.sh` with `TESTROOM_*` env (client `73a60c9`, option help `d53d35c`).
+CTest integration (`TESTROOM_HARNESS=<testroom>`, `TESTROOM_HEADLESS=ON`, run dir outside the harness
+root; the deprecated `E06_TESTROOM_*` aliases are accepted): `ctest -R testroom` -> 2/2 passed (207 s):
+`testroom_selftest` and `testroom_run` ran (not skipped) against `ci/testroom_ci_headless.sh` with
+`TESTROOM_*` env (client `73a60c9`, option help `d53d35c`; R2 renamed the tests and cmake variables).
 
 Rollback (defaults stay legacy), commands:
 
@@ -118,8 +119,11 @@ Rollback (defaults stay legacy), commands:
   the S3d binaries under `work/phase3-p31/` are dropped;
 - P3-6 rename commit: `git revert e86427d` restores the old file and env names;
   it is not needed for compatibility, because the old env names
-  (`OPENMT2_E07_MODE`, `E06_*`, `E07_RUNTIME/STDLIB/RUN_DIR`) and the old trace
-  schema names (`e07-native-trace-1..4`, archive-check only) already work.
+  (`OPENMT2_E07_MODE`, `OPENMT2_E07_*`, `E06_*`, `E07_RUNTIME/STDLIB/RUN_DIR`), the
+  old replay/trace schema strings (accepted on read) and the old trace schema
+  names (`e07-native-trace-1..4`, archive-check only) already work. R2 renamed
+  the remaining identifiers (scene controls, replay/trace schemas, default
+  paths, client CMake options/CTest names) with the same alias policy.
 
 No data migration is involved.
 
@@ -192,16 +196,16 @@ The scripts assume the usual `openmt2` workspace layout rooted at
 ```
 $ROOT/src/{client,neoeter-gl,neoeter-vk,neoeter-gles,neoeter-python}
 $ROOT/projects/e06-testroom        # this repository
-$ROOT/test-results/e06-golden      # the 22 PNGs from goldens/ (13 default: nine E06 + four E07 3C; 9 opt-in: three native + six fixtures)
+$ROOT/test-results/testroom-golden      # the 22 PNGs from goldens/ (13 default: nine E06 + four E07 3C; 9 opt-in: three native + six fixtures)
 $ROOT/builds/{client-dotnet-scripting,client-vk,client-gles,devkit-dist/runtime}
 ```
 
 ```bash
 ROOT="$HOME/openmt2"
-mkdir -p "$ROOT"/{src,projects,test-results/e06-golden,builds/devkit-dist/runtime}
+mkdir -p "$ROOT"/{src,projects,test-results/testroom-golden,builds/devkit-dist/runtime}
 git clone https://github.com/Okazakee/openmt2-testroom.git "$ROOT/projects/e06-testroom"
-cp "$ROOT"/projects/e06-testroom/goldens/*.png "$ROOT/test-results/e06-golden/"
-(cd "$ROOT/test-results/e06-golden" && sha256sum -c "$ROOT/projects/e06-testroom/goldens/SHA256SUMS")  # 22/22 OK
+cp "$ROOT"/projects/e06-testroom/goldens/*.png "$ROOT/test-results/testroom-golden/"
+(cd "$ROOT/test-results/testroom-golden" && sha256sum -c "$ROOT/projects/e06-testroom/goldens/SHA256SUMS")  # 22/22 OK
 ```
 
 The pack ships two byte-identical index files, `pack/Index` and
@@ -213,7 +217,7 @@ both files and the wrapper and the 3C launcher verify it before launch.
 
 The driver's default run dir is a unique directory per invocation,
 `$ROOT/test-results/e06-run-<YYYYMMDDTHHMMSSZ>-<pid>/` (created on demand; the
-embedded stdlib stays at the stable `$ROOT/test-results/e06-run/lib_real`).
+embedded stdlib stays at the stable `$ROOT/test-results/testroom-run/lib_real`).
 `TESTROOM_RUN_DIR` overrides it unchanged, so two concurrent or consecutive default
 invocations never share a run dir.
 
@@ -425,7 +429,7 @@ E07_TICKS=14 E07_SHOT=scene_interactive.tga \
   bash <evidence>/scripts/e07_scene_xvfb.sh gl interactive "$HARNESS" "$RUN"
 # replay mode: fixed 1/30 s tick, captures per the sequence schedule
 bash <evidence>/scripts/e07_scene_xvfb.sh gl replay "$HARNESS" "$RUN2" \
-  OPENMT2_E07_SEQUENCE=testroom_smoke.json
+  OPENMT2_TESTROOM_SEQUENCE=testroom_smoke.json
 ```
 
 Manual run on a real session (the only interactive path; needs the owner at the
@@ -482,8 +486,10 @@ Manual desktop checklist (GL, GLES, VK windows):
   collision are deferred out of the native switch (the engine DIK route
   consumes only the four arrows). Screenshot + log per backend.
   The launcher unsets inherited `OPENMT2_TESTROOM_FIXED_STEP/MUTATE/BREAK`,
-  `OPENMT2_TESTROOM_RENDER_FAULT` and the `OPENMT2_E07_*` controls before
-  exec, so a legacy interactive/replay run never receives native controls.
+  `OPENMT2_TESTROOM_RENDER_FAULT`, the `OPENMT2_TESTROOM_SEQUENCE/TICKS/SHOT/
+  FAIL_AFTER_CREATE/MAP` controls and the deprecated `OPENMT2_E07_*` aliases
+  before exec, so a legacy interactive/replay run never receives native
+  controls.
 
 Driving the manual run unattended on a Wayland session (KDE/KWin), four traps
 that all look like client defects and are not:
@@ -554,7 +560,7 @@ The four automated scenarios run in the normal CI selection (13 scenarios per
 backend; driver inside the pinned headless image with a private Xvfb). The
 wrapper defaults are still the E06 ones (`SCENARIOS` of
 `ci/testroom_ci.sh`, `builds/client-{dotnet-scripting,vk,gles}` and
-`test-results/e06-golden` with the nine E06 PNGs), and the canonical E06
+`test-results/testroom-golden` with the nine E06 PNGs), and the canonical E06
 binaries have no `grpThing.GetPosition/GetRotation`, so the 13-scenario
 selection **requires** the overrides below: `TESTROOM_BUILD` (an E07 build),
 `TESTROOM_RUN_DIR` and `TESTROOM_GOLDEN_DIR=<harness>/goldens` (all 21 goldens;
@@ -565,7 +571,7 @@ Without `TESTROOM_GOLDEN_DIR` the run aborts in preflight with
 
 Pinned one-shot recipe for the three native scenarios on the S3d worktree
 (explicit overrides: the wrapper otherwise reads the default checkout, the
-external `test-results/e06-golden` directory and the legacy build). The
+external `test-results/testroom-golden` directory and the legacy build). The
 backend is the POSITIONAL label of the wrapper, with the backend-specific
 staged binary. Since S3d a run that includes any `c3_native_*` scenario is
 refused (exit 2) unless `--frozen-clip-negative` is passed: the real
@@ -612,7 +618,7 @@ compensation frame in the fixed-step path: the native control frames are
 scoped to the native child process (`OPENMT2_TESTROOM_FIXED_STEP=1`, plus
 `OPENMT2_TESTROOM_MUTATE=1` only for the frozen-clip negative, and the
 selftest-only `OPENMT2_TESTROOM_RENDER_FAULT` /
-`OPENMT2_E07_FAIL_AFTER_CREATE` injections); the driver strips every control
+`OPENMT2_TESTROOM_FAIL_AFTER_CREATE` injections); the driver strips every control
 from the parent environment before spawning any legacy E06/E07 child, and
 `run_testroom.sh` unsets them. The client parses both flags explicitly
 (only `1`/`true`/`yes`/`on`, case-insensitive, ASCII whitespace trimmed -

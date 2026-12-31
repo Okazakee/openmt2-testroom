@@ -48,17 +48,17 @@ def env_knob(name, legacy, default=None):
 # An explicit TESTROOM_RUN_DIR (or the deprecated E06_RUN_DIR) keeps
 # overriding it exactly as before.
 _STAMP = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-_DEFAULT_RUN_DIR = ROOT / "test-results" / ("e06-run-%s-%d" % (_STAMP, os.getpid()))
+_DEFAULT_RUN_DIR = ROOT / "test-results" / ("testroom-run-%s-%d" % (_STAMP, os.getpid()))
 RUN_DIR = Path(env_knob("TESTROOM_RUN_DIR", "E06_RUN_DIR", str(_DEFAULT_RUN_DIR)))
 GOLDEN_DIR = Path(env_knob("TESTROOM_GOLDEN_DIR", "E06_GOLDEN_DIR",
-                           str(ROOT / "test-results" / "e06-golden")))
+                           str(ROOT / "test-results" / "testroom-golden")))
 BUILD = Path(env_knob("TESTROOM_BUILD", "E06_BUILD",
                       str(ROOT / "builds" / "client-dotnet-scripting" / "openmt2")))
-# The embedded stdlib default stays the stable test-results/e06-run/lib_real
+# The embedded stdlib default stays the stable test-results/testroom-run/lib_real
 # unless TESTROOM_STDLIB (or legacy E06_STDLIB) or an explicit run dir points
 # elsewhere (behaviour unchanged from before the unique default run dir).
 _RUN_DIR_EXPLICIT = ("TESTROOM_RUN_DIR" in os.environ) or ("E06_RUN_DIR" in os.environ)
-_STDLIB_BASE = RUN_DIR if _RUN_DIR_EXPLICIT else ROOT / "test-results" / "e06-run"
+_STDLIB_BASE = RUN_DIR if _RUN_DIR_EXPLICIT else ROOT / "test-results" / "testroom-run"
 LIB_REAL = Path(env_knob("TESTROOM_STDLIB", "E06_STDLIB", str(_STDLIB_BASE / "lib_real")))
 # the selected harness is the pack source; runtime libs follow OPENMT2_ROOT
 # unless TESTROOM_RUNTIME (or legacy E06_RUNTIME) overrides
@@ -398,11 +398,13 @@ CHILD_ENV_CONTROLS = (
     "OPENMT2_TESTROOM_FIXED_STEP", "OPENMT2_TESTROOM_MUTATE",
     "OPENMT2_TESTROOM_BREAK", "OPENMT2_TESTROOM_RENDER_FAULT",
     "OPENMT2_TESTROOM_SCENARIO", "OPENMT2_TESTROOM_SHOT",
-    "OPENMT2_TESTROOM_MODE",
-    # OPENMT2_E07_MODE is the deprecated alias of OPENMT2_TESTROOM_MODE
+    "OPENMT2_TESTROOM_MODE", "OPENMT2_TESTROOM_SEQUENCE",
+    "OPENMT2_TESTROOM_TICKS", "OPENMT2_TESTROOM_FAIL_AFTER_CREATE",
+    "OPENMT2_TESTROOM_MAP",
+    # deprecated aliases: the historical OPENMT2_E07_* controls (MODE included)
     "OPENMT2_E07_MODE", "OPENMT2_E07_SEQUENCE", "OPENMT2_E07_MUTATE",
     "OPENMT2_E07_BREAK", "OPENMT2_E07_TICKS", "OPENMT2_E07_SHOT",
-    "OPENMT2_E07_FAIL_AFTER_CREATE",
+    "OPENMT2_E07_FAIL_AFTER_CREATE", "OPENMT2_E07_MAP",
 )
 
 
@@ -594,8 +596,20 @@ def run_scenario(name, accept=False, mutate=False, break_=False, extra_env=None)
 # its own C3_IMAGES / C3_CHECKPOINTS tables.
 # ===========================================================================
 C3_SCENARIOS = ["c3_move", "c3_camera", "c3_anim", "c3_interactive"]
-C3_SEQUENCE_SCHEMA = "e07-3c-replay-1"
-C3_TRACE_SCHEMA = "e07-3c-trace-1"
+C3_SEQUENCE_SCHEMA = "testroom-3c-replay-1"
+C3_TRACE_SCHEMA = "testroom-3c-trace-1"
+# historical schema strings: accepted when READING committed replay data and
+# archived traces, never written by fresh runs
+LEGACY_C3_SEQUENCE_SCHEMA = "e07-3c-replay-1"
+LEGACY_C3_TRACE_SCHEMA = "e07-3c-trace-1"
+
+
+def c3_sequence_schema_ok(schema):
+    return schema in (C3_SEQUENCE_SCHEMA, LEGACY_C3_SEQUENCE_SCHEMA)
+
+
+def c3_trace_schema_ok(schema):
+    return schema in (C3_TRACE_SCHEMA, LEGACY_C3_TRACE_SCHEMA)
 C3_SEQUENCE_DIR = "sequences"
 C3_STATE_DIR = "state"
 C3_DT = 1.0 / 30.0
@@ -1298,8 +1312,9 @@ def validate_c3_trace(doc, scenario, sequence, seq_sha):
     problems = []
     if not isinstance(doc, dict):
         return ["trace is not a JSON object"]
-    if doc.get("schema") != C3_TRACE_SCHEMA:
-        problems.append("trace schema %r is not %r" % (doc.get("schema"), C3_TRACE_SCHEMA))
+    if not c3_trace_schema_ok(doc.get("schema")):
+        problems.append("trace schema %r is not %r or legacy %r"
+                        % (doc.get("schema"), C3_TRACE_SCHEMA, LEGACY_C3_TRACE_SCHEMA))
     if doc.get("scenario") != scenario:
         problems.append("trace scenario %r is not %r" % (doc.get("scenario"), scenario))
     info = doc.get("sequence") or {}
@@ -1729,7 +1744,8 @@ def run_c3(name, accept=False, candidate=False, mutate=None, break_=False):
         res["error"] = seq_problems[0]
         return res
     sequence = json.loads(seq_file.read_text())
-    if sequence.get("schema") != C3_SEQUENCE_SCHEMA or sequence.get("sequence") != name:
+    if (not c3_sequence_schema_ok(sequence.get("schema"))
+            or sequence.get("sequence") != name):
         res["problems"].append("sequence %s schema/id mismatch" % seq_file.name)
         res["ok"] = False
         return res
@@ -1755,12 +1771,12 @@ def run_c3(name, accept=False, candidate=False, mutate=None, break_=False):
         "OPENMT2_PYTHON_STDLIB": str(LIB_REAL),
         "OPENMT2_TESTROOM_RUN_DIR": str(RUN_DIR),
         "OPENMT2_TESTROOM_MODE": "replay",
-        "OPENMT2_E07_SEQUENCE": seq_file.name,
+        "OPENMT2_TESTROOM_SEQUENCE": seq_file.name,
     }
     if mutate:
-        controls["OPENMT2_E07_MUTATE"] = mutate
+        controls["OPENMT2_TESTROOM_MUTATE"] = mutate
     if break_:
-        controls["OPENMT2_E07_BREAK"] = "1"
+        controls["OPENMT2_TESTROOM_BREAK"] = "1"
     env = child_env(controls)
     started = time.time()
     timed_out = False
@@ -1985,7 +2001,8 @@ def run_c3(name, accept=False, candidate=False, mutate=None, break_=False):
 # canonical frame against the golden.
 # ===========================================================================
 NATIVE_SCENARIOS = ["c3_native_move", "c3_native_map", "c3_native_map_open"]
-NATIVE_SEQUENCE_SCHEMA = "e07-native-replay-1"
+NATIVE_SEQUENCE_SCHEMA = "testroom-native-replay-1"
+LEGACY_NATIVE_SEQUENCE_SCHEMA = "e07-native-replay-1"
 # trace schema 4 = schema 3 (one trace row per OnUpdate, key edges and goto
 # dispatches logged and bound to the plan, B-01 animation readback per tick:
 # motion index/key/type, clip_time, bone pose) plus B-03 RENDER OWNERSHIP: each
@@ -1997,6 +2014,10 @@ NATIVE_TRACE_SCHEMA = "testroom-native-trace-4"
 TRACE_SCHEMA_PREFIX = "testroom-native-trace-"
 # the historical trace schema names stay readable through archive-check
 LEGACY_TRACE_SCHEMA_PREFIX = "e07-native-trace-"
+
+
+def native_sequence_schema_ok(schema):
+    return schema in (NATIVE_SEQUENCE_SCHEMA, LEGACY_NATIVE_SEQUENCE_SCHEMA)
 
 
 def trace_schema_version(schema):
@@ -3230,7 +3251,7 @@ def run_native(name, accept=False, candidate=False, mutate=False,
         res["error"] = seq_problems[0]
         return res
     sequence = json.loads(seq_file.read_text())
-    if (sequence.get("schema") != NATIVE_SEQUENCE_SCHEMA
+    if (not native_sequence_schema_ok(sequence.get("schema"))
             or sequence.get("sequence") != name):
         res["problems"].append("sequence %s schema/id mismatch" % seq_file.name)
         res["ok"] = False
@@ -3261,7 +3282,7 @@ def run_native(name, accept=False, candidate=False, mutate=False,
         "OPENMT2_PYTHON_STDLIB": str(LIB_REAL),
         "OPENMT2_TESTROOM_RUN_DIR": str(RUN_DIR),
         "OPENMT2_TESTROOM_MODE": "native",
-        "OPENMT2_E07_SEQUENCE": seq_file.name,
+        "OPENMT2_TESTROOM_SEQUENCE": seq_file.name,
         # the native fixed-step contract is scoped to this child only
         "OPENMT2_TESTROOM_FIXED_STEP": "1",
     }
@@ -3270,7 +3291,7 @@ def run_native(name, accept=False, candidate=False, mutate=False,
     if render_fault:
         controls["OPENMT2_TESTROOM_RENDER_FAULT"] = render_fault
     if fail_after_create:
-        controls["OPENMT2_E07_FAIL_AFTER_CREATE"] = fail_after_create
+        controls["OPENMT2_TESTROOM_FAIL_AFTER_CREATE"] = fail_after_create
     env = child_env(controls)
     started = time.time()
     timed_out = False
@@ -3730,7 +3751,7 @@ def selftest_c3_accept_refusals():
             "            data = fh.read()\n"
             "        with open(os.path.join(caps, name), 'wb') as fh:\n"
             "            fh.write(data)\n"
-            "trace = {'schema': 'e07-3c-trace-1', 'scenario': 'c3_move',\n"
+            "trace = {'schema': 'testroom-3c-trace-1', 'scenario': 'c3_move',\n"
             "         'ticks': [], 'timestamp': 1}\n"
             "with open(os.path.join(run, 'state', 'c3_move.json'), 'w') as fh:\n"
             "    json.dump(trace, fh)\n"
@@ -3830,7 +3851,7 @@ def selftest_c3():
                 "run = os.getcwd()\n"
                 "path = os.path.join(run, 'state', 'c3_move.json')\n"
                 "with open(path, 'w') as fh:\n"
-                "    json.dump({'schema': 'e07-3c-trace-1', 'scenario': 'c3_move'}, fh)\n"
+                "    json.dump({'schema': 'testroom-3c-trace-1', 'scenario': 'c3_move'}, fh)\n"
                 "old = time.time() - 3600\n"
                 "os.utime(path, (old, old))\n"
                 "sys.exit(0)\n")
@@ -4068,6 +4089,14 @@ def selftest_native_probe():
               % (rc, timed_out, leaked, teardown, ok_line or text[-300:]))
     checks.append(("native probe: N-06 getter contract, alias stub, teardown",
                    passed))
+    rc2, timed_out2, text2, leaked2 = spawn_native_probe_child(
+        "native-probe-legacy-mode.log", {"OPENMT2_E07_MODE": "native-probe"})
+    alias_err2 = (RUN_DIR / "syserr.txt").read_text(errors="replace")
+    checks.append(("legacy OPENMT2_E07_MODE alias accepted with one-line warning",
+                   not timed_out2 and rc2 == 0 and not leaked2
+                   and alias_err2.count("OPENMT2_E07_MODE is a deprecated alias"
+                                        " of OPENMT2_TESTROOM_MODE") == 1
+                   and "NATIVE probe " in text2))
     return checks
 
 
@@ -4078,15 +4107,15 @@ def selftest_native_teardown():
     checks = []
     cases = [
         ("replay-after-select", {"OPENMT2_TESTROOM_MODE": "native",
-                                 "OPENMT2_E07_SEQUENCE": "c3_native_move.json",
-                                 "OPENMT2_E07_FAIL_AFTER_CREATE": "after_select"}),
+                                 "OPENMT2_TESTROOM_SEQUENCE": "c3_native_move.json",
+                                 "OPENMT2_TESTROOM_FAIL_AFTER_CREATE": "after_select"}),
         ("replay-after-create", {"OPENMT2_TESTROOM_MODE": "native",
-                                 "OPENMT2_E07_SEQUENCE": "c3_native_move.json",
-                                 "OPENMT2_E07_FAIL_AFTER_CREATE": "after_create"}),
+                                 "OPENMT2_TESTROOM_SEQUENCE": "c3_native_move.json",
+                                 "OPENMT2_TESTROOM_FAIL_AFTER_CREATE": "after_create"}),
         ("live-after-select", {"OPENMT2_TESTROOM_MODE": "native-interactive",
-                               "OPENMT2_E07_FAIL_AFTER_CREATE": "after_select"}),
+                               "OPENMT2_TESTROOM_FAIL_AFTER_CREATE": "after_select"}),
         ("probe-after-select", {"OPENMT2_TESTROOM_MODE": "native-probe",
-                                "OPENMT2_E07_FAIL_AFTER_CREATE": "after_select"}),
+                                "OPENMT2_TESTROOM_FAIL_AFTER_CREATE": "after_select"}),
     ]
     for label, controls in cases:
         rc, timed_out, text, leaked = spawn_native_probe_child(
@@ -4165,8 +4194,17 @@ def selftest_legacy_env_scoping():
     poisoned = {"OPENMT2_TESTROOM_FIXED_STEP": "1",
                 "OPENMT2_TESTROOM_MUTATE": "1",
                 "OPENMT2_TESTROOM_BREAK": "1",
+                "OPENMT2_TESTROOM_SEQUENCE": "c3_move.json",
+                "OPENMT2_TESTROOM_TICKS": "10",
+                "OPENMT2_TESTROOM_SHOT": "poison.tga",
+                "OPENMT2_TESTROOM_FAIL_AFTER_CREATE": "after_select",
+                "OPENMT2_TESTROOM_MAP": "map",
                 "OPENMT2_E07_MUTATE": "draw",
                 "OPENMT2_E07_BREAK": "1",
+                "OPENMT2_E07_SEQUENCE": "c3_move.json",
+                "OPENMT2_E07_TICKS": "10",
+                "OPENMT2_E07_SHOT": "poison.tga",
+                "OPENMT2_E07_MAP": "map",
                 "OPENMT2_E07_FAIL_AFTER_CREATE": "after_select",
                 # deprecated alias of OPENMT2_TESTROOM_MODE: also stripped
                 "OPENMT2_E07_MODE": "replay",
@@ -4196,9 +4234,11 @@ def selftest_legacy_env_scoping():
             "#!/usr/bin/env python3\n"
             "import json, os, sys\n"
             "keys = ['OPENMT2_TESTROOM_FIXED_STEP', 'OPENMT2_TESTROOM_MUTATE',\n"
-            "        'OPENMT2_TESTROOM_BREAK', 'OPENMT2_E07_MUTATE',\n"
+            "        'OPENMT2_TESTROOM_BREAK', 'OPENMT2_TESTROOM_SEQUENCE',\n"
+            "        'OPENMT2_TESTROOM_TICKS', 'OPENMT2_TESTROOM_SHOT',\n"
+            "        'OPENMT2_TESTROOM_FAIL_AFTER_CREATE', 'OPENMT2_TESTROOM_MAP',\n"
+            "        'OPENMT2_E07_MUTATE', 'OPENMT2_E07_SEQUENCE',\n"
             "        'OPENMT2_E07_BREAK', 'OPENMT2_TESTROOM_MODE',\n"
-            "        'OPENMT2_E07_SEQUENCE', 'OPENMT2_TESTROOM_RENDER_FAULT',\n"
             "        'OPENMT2_E07_FAIL_AFTER_CREATE', 'OPENMT2_TESTROOM_SCENARIO']\n"
             "with open(os.path.join(os.getcwd(), 'child-env.json'), 'w') as fh:\n"
             "    json.dump({k: os.environ.get(k) for k in keys}, fh, sort_keys=True)\n"
@@ -4212,31 +4252,40 @@ def selftest_legacy_env_scoping():
         bad_e06 = [k for k in ("OPENMT2_TESTROOM_FIXED_STEP",
                                "OPENMT2_TESTROOM_MUTATE",
                                "OPENMT2_TESTROOM_BREAK",
+                               "OPENMT2_TESTROOM_SEQUENCE",
+                               "OPENMT2_TESTROOM_TICKS",
+                               "OPENMT2_TESTROOM_FAIL_AFTER_CREATE",
+                               "OPENMT2_TESTROOM_MAP",
                                "OPENMT2_E07_MUTATE", "OPENMT2_E07_BREAK",
-                               "OPENMT2_TESTROOM_RENDER_FAULT",
-                               "OPENMT2_E07_FAIL_AFTER_CREATE")
+                               "OPENMT2_E07_SEQUENCE",
+                               "OPENMT2_E07_FAIL_AFTER_CREATE",
+                               "OPENMT2_TESTROOM_RENDER_FAULT")
                    if legacy_e06.get(k) is not None]
         bad_c3 = [k for k in ("OPENMT2_TESTROOM_FIXED_STEP",
                               "OPENMT2_TESTROOM_MUTATE",
                               "OPENMT2_TESTROOM_BREAK",
+                              "OPENMT2_TESTROOM_TICKS",
+                              "OPENMT2_TESTROOM_FAIL_AFTER_CREATE",
+                              "OPENMT2_TESTROOM_MAP",
                               "OPENMT2_E07_MUTATE", "OPENMT2_E07_BREAK",
-                              "OPENMT2_TESTROOM_RENDER_FAULT",
-                              "OPENMT2_E07_FAIL_AFTER_CREATE")
+                              "OPENMT2_E07_SEQUENCE",
+                              "OPENMT2_E07_FAIL_AFTER_CREATE",
+                              "OPENMT2_TESTROOM_RENDER_FAULT")
                   if legacy_c3.get(k) is not None]
         checks.append(("legacy E06 child ignores parent fixed-step/mutate/break",
                        not bad_e06
                        and legacy_e06.get("OPENMT2_TESTROOM_SCENARIO") == "ui_2d"))
         checks.append(("legacy E07 replay child ignores parent fixed-step/mutate",
                        not bad_c3 and legacy_c3.get("OPENMT2_TESTROOM_MODE") == "replay"
-                       and legacy_c3.get("OPENMT2_E07_SEQUENCE") == "c3_move.json"))
+                       and legacy_c3.get("OPENMT2_TESTROOM_SEQUENCE") == "c3_move.json"))
         # intentional legacy negative: the control is passed explicitly
         run_c3("c3_move", mutate="draw")
         explicit_c3 = json.loads((scratch / "child-env.json").read_text())
         RUN_DIR = saved_run
         checks.append(("legacy negative passes its control explicitly only",
-                       explicit_c3.get("OPENMT2_E07_MUTATE") == "draw"
+                       explicit_c3.get("OPENMT2_TESTROOM_MUTATE") == "draw"
                        and explicit_c3.get("OPENMT2_TESTROOM_FIXED_STEP") is None
-                       and explicit_c3.get("OPENMT2_TESTROOM_MUTATE") is None))
+                       and explicit_c3.get("OPENMT2_E07_MUTATE") is None))
     finally:
         RUN_DIR = saved_run
         for k, v in saved_env.items():
@@ -5412,9 +5461,32 @@ def selftest_fixture_stage_promotion():
     return checks
 
 
+def selftest_schema_aliases():
+    """Legacy replay/trace schema strings stay readable; new names are current."""
+    checks = [
+        ("legacy c3 replay schema accepted on read",
+         c3_sequence_schema_ok("e07-3c-replay-1")
+         and c3_sequence_schema_ok("testroom-3c-replay-1")
+         and not c3_sequence_schema_ok("e07-bogus")),
+        ("legacy c3 trace schema accepted on read",
+         c3_trace_schema_ok("e07-3c-trace-1")
+         and c3_trace_schema_ok("testroom-3c-trace-1")
+         and not c3_trace_schema_ok("e07-bogus")),
+        ("legacy native replay schema accepted on read",
+         native_sequence_schema_ok("e07-native-replay-1")
+         and native_sequence_schema_ok("testroom-native-replay-1")
+         and not native_sequence_schema_ok("e07-bogus")),
+        ("schemas renamed", C3_SEQUENCE_SCHEMA == "testroom-3c-replay-1"
+         and C3_TRACE_SCHEMA == "testroom-3c-trace-1"
+         and NATIVE_SEQUENCE_SCHEMA == "testroom-native-replay-1"),
+    ]
+    return checks
+
+
 def selftest():
     """Negative controls: the harness must fail when the client breaks on purpose."""
     checks = selftest_expectations_schema()
+    checks.extend(selftest_schema_aliases())
     prepare()
     r = run_scenario("ui_2d", break_=True)
     checks.append(("swallowed script callback fails the run", r["ok"] is False
@@ -5432,6 +5504,15 @@ def selftest():
                                               "OPENMT2_TESTROOM_BREAK": value})
         checks.append(("env value %r is off for legacy mutate/break" % label,
                        r["ok"] is True and r.get("matches_golden") is True))
+    # legacy scene control alias: OPENMT2_E07_TICKS is accepted once with a
+    # one-line stderr warning
+    r = run_scenario("clear", extra_env={"OPENMT2_E07_TICKS": "14"})
+    # Python stderr is redirected by the client into <run_dir>/syserr.txt
+    alias_err = (RUN_DIR / "syserr.txt").read_text(errors="replace")
+    checks.append(("legacy OPENMT2_E07_TICKS alias warns once and runs",
+                   r["ok"] is True
+                   and alias_err.count("OPENMT2_E07_TICKS is a deprecated alias"
+                                       " of OPENMT2_TESTROOM_TICKS") == 1))
     checks.extend(selftest_accept_refusals())
     checks.extend(selftest_postrun_validation())
     checks.extend(selftest_legacy_env_scoping())

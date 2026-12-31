@@ -1,5 +1,5 @@
 {
- "schema": "e07-3c-replay-1",
+ "schema": "testroom-3c-replay-1",
  "sequence": "c3_interactive",
  "doc": "E07 c3_interactive: short replay through the real app.Loop(): walk 9 ticks, release, left-drag orbit/pitch, release, reverse S 9 ticks.",
  "dt": 0.03333333333333333,

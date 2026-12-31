@@ -1,5 +1,5 @@
 {
- "schema": "e07-3c-replay-1",
+ "schema": "testroom-3c-replay-1",
  "sequence": "c3_anim",
  "doc": "E07 c3_anim: pinned idle 35 ticks (idle clip, local time 1/30..1.2), S at tick 35 (move clip, no local-time reset, actor keeps facing the camera), mid-cycle captures, release at tick 50 (back to idle), post-idle capture.",
  "dt": 0.03333333333333333,

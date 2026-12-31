@@ -18,7 +18,7 @@
 #   --runtime DIR          devkit runtime libs
 #                          (default $OPENMT2_ROOT/builds/devkit-dist/runtime)
 #   --stdlib DIR           embedded CPython 2.7 stdlib
-#                          (default $OPENMT2_ROOT/test-results/e06-run/lib_real)
+#                          (default $OPENMT2_ROOT/test-results/testroom-run/lib_real)
 #   --run-dir DIR          staged run directory (default: a unique directory
 #                          $OPENMT2_ROOT/test-results/e07-3c-<mode>-<YYYYMMDDTHHMMSSZ>-<pid>)
 #   --replay SEQUENCE      run a committed sequence from
@@ -60,8 +60,17 @@ ROOT=${OPENMT2_ROOT:-$HOME/openmt2}
 BACKEND=gl
 HARNESS=$SCRIPT_DIR
 BUILD=
+if [ -z "${TESTROOM_RUNTIME:-}" ] && [ -n "${E07_RUNTIME:-}" ]; then
+  echo "run_testroom: E07_RUNTIME is a deprecated alias of TESTROOM_RUNTIME" >&2
+fi
+if [ -z "${TESTROOM_STDLIB:-}" ] && [ -n "${E07_STDLIB:-}" ]; then
+  echo "run_testroom: E07_STDLIB is a deprecated alias of TESTROOM_STDLIB" >&2
+fi
+if [ -z "${TESTROOM_RUN_DIR:-}" ] && [ -n "${E07_RUN_DIR:-}" ]; then
+  echo "run_testroom: E07_RUN_DIR is a deprecated alias of TESTROOM_RUN_DIR" >&2
+fi
 RUNTIME=${TESTROOM_RUNTIME:-${E07_RUNTIME:-$ROOT/builds/devkit-dist/runtime}}
-STDLIB=${TESTROOM_STDLIB:-${E07_STDLIB:-$ROOT/test-results/e06-run/lib_real}}
+STDLIB=${TESTROOM_STDLIB:-${E07_STDLIB:-$ROOT/test-results/testroom-run/lib_real}}
 RUN_DIR=${TESTROOM_RUN_DIR:-${E07_RUN_DIR:-}}
 MODE=interactive
 SEQUENCE=
@@ -121,7 +130,7 @@ if [ -f "$HARNESS/ci/pack.SHA256SUMS" ]; then
     || die "pack files do not match $HARNESS/ci/pack.SHA256SUMS"
 fi
 if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
-  die "no display session (WAYLAND_DISPLAY and DISPLAY are both empty); the interactive mode needs a desktop, the headless smoke uses ci/e06_ci_headless.sh or the Xvfb wrapper"
+  die "no display session (WAYLAND_DISPLAY and DISPLAY are both empty); the interactive mode needs a desktop, the headless smoke uses ci/testroom_ci_headless.sh or the Xvfb wrapper"
 fi
 
 mkdir -p "$RUN_DIR/captures" "$RUN_DIR/logs"
@@ -149,7 +158,11 @@ cd "$RUN_DIR"
 # The launcher passes only the controls the selected mode needs; a legacy
 # interactive/replay run gets none of the fixed-step/mutate/fault controls.
 unset OPENMT2_TESTROOM_FIXED_STEP OPENMT2_TESTROOM_MUTATE OPENMT2_TESTROOM_BREAK \
-      OPENMT2_TESTROOM_RENDER_FAULT OPENMT2_E07_FAIL_AFTER_CREATE \
+      OPENMT2_TESTROOM_RENDER_FAULT OPENMT2_TESTROOM_SEQUENCE \
+      OPENMT2_TESTROOM_TICKS OPENMT2_TESTROOM_SHOT \
+      OPENMT2_TESTROOM_FAIL_AFTER_CREATE OPENMT2_TESTROOM_MAP \
+      OPENMT2_E07_SEQUENCE OPENMT2_E07_TICKS OPENMT2_E07_SHOT \
+      OPENMT2_E07_FAIL_AFTER_CREATE OPENMT2_E07_MAP \
       OPENMT2_E07_MUTATE OPENMT2_E07_BREAK \
       OPENMT2_TESTROOM_MODE OPENMT2_E07_MODE
 export LD_LIBRARY_PATH="$RUNTIME"
@@ -157,9 +170,9 @@ export OPENMT2_TESTROOM=1
 export OPENMT2_PYTHON_STDLIB="$STDLIB"
 export OPENMT2_TESTROOM_RUN_DIR="$RUN_DIR"
 export OPENMT2_TESTROOM_MODE="$MODE"
-[ -n "$SEQUENCE" ] && export OPENMT2_E07_SEQUENCE="$SEQUENCE"
-[ -n "$TICKS" ] && export OPENMT2_E07_TICKS="$TICKS"
-[ -n "$SHOT" ] && export OPENMT2_E07_SHOT="$SHOT"
+[ -n "$SEQUENCE" ] && export OPENMT2_TESTROOM_SEQUENCE="$SEQUENCE"
+[ -n "$TICKS" ] && export OPENMT2_TESTROOM_TICKS="$TICKS"
+[ -n "$SHOT" ] && export OPENMT2_TESTROOM_SHOT="$SHOT"
 for kv in ${BACKEND_ENV[@]+"${BACKEND_ENV[@]}"}; do export "$kv"; done
 
 exec ./openmt2

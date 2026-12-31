@@ -534,7 +534,7 @@ SCENARIOS = {
 #                elapsed time clamped per tick, 2D HUD legend, Esc quits.
 #   replay       the same scene, the same window callbacks and the same
 #                simulation, driven by a committed sequence JSON read from
-#                RUN_DIR/pack/testroom/sequences/<OPENMT2_E07_SEQUENCE>:
+#                RUN_DIR/pack/testroom/sequences/<OPENMT2_TESTROOM_SEQUENCE>:
 #                fixed 1/30 s tick, no wall clock, no HUD, captures per the
 #                sequence schedule.  Every replay command is dispatched with
 #                wndMgr.Run* (the same window-manager path as the platform
@@ -581,26 +581,60 @@ TESTROOM_TICK_DT = 1.0 / 30.0
 TESTROOM_ANIM_WRAP = 600.0
 TESTROOM_BG = (0.10, 0.12, 0.16)
 TESTROOM_RUN_DIR = os.environ.get("OPENMT2_TESTROOM_RUN_DIR", "")
-TESTROOM_SEQUENCE = os.environ.get("OPENMT2_E07_SEQUENCE", "")
-TESTROOM_SEQUENCE_SCHEMA = "e07-3c-replay-1"
+
+
+def testroom_env(name, default=None):
+    """Read OPENMT2_TESTROOM_<name>.
+
+    The historical OPENMT2_E07_<name> control name is accepted as a deprecated
+    alias with a one-line stderr warning; the new name wins when both are set.
+    """
+    value = os.environ.get("OPENMT2_TESTROOM_" + name)
+    if value is not None:
+        return value
+    legacy = os.environ.get("OPENMT2_E07_" + name)
+    if legacy is not None:
+        try:
+            sys.stderr.write("testroom: OPENMT2_E07_%s is a deprecated alias"
+                             " of OPENMT2_TESTROOM_%s" % (name, name) + chr(10))
+        except Exception:
+            pass
+    return legacy if legacy is not None else default
+
+
+def testroom_flag(name):
+    """Boolean scene control (same truth table as env_flag) with the same
+    deprecated OPENMT2_E07_<name> alias handling as testroom_env."""
+    raw = testroom_env(name)
+    if raw is None:
+        return False
+    return str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+
+TESTROOM_SEQUENCE = testroom_env("SEQUENCE", "")
+# 3C replay/trace schemas: new files use these names, the historical
+# e07-3c-* strings stay readable when loading archived replay data/traces.
+TESTROOM_SEQUENCE_SCHEMA = "testroom-3c-replay-1"
+LEGACY_SEQUENCE_SCHEMA = "e07-3c-replay-1"
 # Stage B: deterministic state trace of an automated run, written next to the
 # captures (D6): $RUN_DIR/state/<scenario>.json.  Schema version is part of the
 # contract the driver validates.
-TESTROOM_TRACE_SCHEMA = "e07-3c-trace-1"
+TESTROOM_TRACE_SCHEMA = "testroom-3c-trace-1"
+LEGACY_TRACE_SCHEMA = "e07-3c-trace-1"
 TESTROOM_STATE_DIR = "state"
 # Negative controls (selftest only; the driver never sets them for a real
 # run):
-#   OPENMT2_E07_BREAK=1     drop the first dispatched movement key_down
-#   OPENMT2_E07_MUTATE=draw do not draw the actor (state stays valid)
-#   OPENMT2_E07_MUTATE=pose freeze the sampled animation local time at 0
-TESTROOM_BREAK = env_flag("OPENMT2_E07_BREAK")
-_TESTROOM_MUTATE_RAW = os.environ.get("OPENMT2_E07_MUTATE")
+#   OPENMT2_TESTROOM_BREAK=1     drop the first dispatched movement key_down
+#   OPENMT2_TESTROOM_MUTATE=draw do not draw the actor (state stays valid)
+#   OPENMT2_TESTROOM_MUTATE=pose freeze the sampled animation local time at 0
+TESTROOM_BREAK = testroom_flag("BREAK")
+_TESTROOM_MUTATE_RAW = testroom_env("MUTATE")
 TESTROOM_MUTATE = "" if _TESTROOM_MUTATE_RAW is None else str(_TESTROOM_MUTATE_RAW).strip().lower()
-# interactive smoke knobs: OPENMT2_E07_TICKS > 0 bounds the manual loop and
-# OPENMT2_E07_SHOT arms one capture on its last tick (both off by default, so
-# a manual run is unbounded and captures nothing)
-TESTROOM_TICKS = int(os.environ.get("OPENMT2_E07_TICKS", "0") or "0")
-TESTROOM_SHOT = os.environ.get("OPENMT2_E07_SHOT", "")
+# interactive smoke knobs: OPENMT2_TESTROOM_TICKS > 0 bounds the manual loop and
+# OPENMT2_TESTROOM_SHOT arms one capture on its last tick (both off by default,
+# so a manual run is unbounded and captures nothing)
+TESTROOM_TICKS = int(testroom_env("TICKS", "0") or "0")
+TESTROOM_SHOT = testroom_env("SHOT", "")
 
 # --- DIK codes: the values the client hands to OnKeyDown/OnKeyUp -----------
 DIK_ESCAPE = 0x01
@@ -964,7 +998,7 @@ def testroom_dispatch(commands):
     """Dispatch one replay tick: wndMgr.Run* only, the platform input path.
 
     Returns (dispatched, dropped): the commands actually handed to the window
-    manager and the ones the OPENMT2_E07_BREAK negative control removed.
+    manager and the ones the OPENMT2_TESTROOM_BREAK negative control removed.
     """
     dispatched = []
     dropped = []
@@ -1007,7 +1041,7 @@ def testroom_read_sequence(name):
     of range keys and an ambiguous same-tick order are refused up front.
     """
     if not name:
-        raise RuntimeError("3C: replay mode needs OPENMT2_E07_SEQUENCE")
+        raise RuntimeError("3C: replay mode needs OPENMT2_TESTROOM_SEQUENCE")
     if not TESTROOM_RUN_DIR:
         raise RuntimeError("3C: replay mode needs OPENMT2_TESTROOM_RUN_DIR")
     if "/" in name or ".." in name or not name.endswith(".json"):
@@ -1024,10 +1058,11 @@ def testroom_read_sequence(name):
     if hashlib is not None:
         digest = hashlib.sha256(data).hexdigest()
     parsed = json.loads(data)
-    if not isinstance(parsed, dict) or parsed.get("schema") != TESTROOM_SEQUENCE_SCHEMA:
-        raise RuntimeError("3C: sequence schema %r is not %r"
+    if not isinstance(parsed, dict) or parsed.get("schema") not in (
+            TESTROOM_SEQUENCE_SCHEMA, LEGACY_SEQUENCE_SCHEMA):
+        raise RuntimeError("3C: sequence schema %r is not %r or legacy %r"
                            % (parsed.get("schema") if isinstance(parsed, dict) else None,
-                              TESTROOM_SEQUENCE_SCHEMA))
+                              TESTROOM_SEQUENCE_SCHEMA, LEGACY_SEQUENCE_SCHEMA))
     scenario = parsed.get("sequence")
     if (not isinstance(scenario, basestring) or scenario != name[:-len(".json")]
             or "/" in scenario or ".." in scenario):
@@ -1164,7 +1199,7 @@ def testroom_render(window, tick):
             grp.RenderCube(prop[2], prop[3], prop[6], prop[4], prop[5], prop[7])
     grp.SetOmniLight()
     grpThing.Update(window.thing)
-    # negative control OPENMT2_E07_MUTATE=draw: the actor is not drawn; the
+    # negative control OPENMT2_TESTROOM_MUTATE=draw: the actor is not drawn; the
     # state and the trace stay valid, the rendered frame is missing the actor
     if TESTROOM_MUTATE != "draw":
         grpThing.Render(window.thing)
@@ -1364,7 +1399,7 @@ class E07Window(object):
         want_key = ACTOR_MOVE_KEY if self.moving else ACTOR_IDLE_KEY
         switch_to = testroom_clip_switch(wrapped, want_key, self.motion_key)
         if switch_to is not None:
-            # negative control OPENMT2_E07_MUTATE=pose: never bind a motion so
+            # negative control OPENMT2_TESTROOM_MUTATE=pose: never bind a motion so
             # the rendered pose stays at rest while the state stays valid
             if TESTROOM_MUTATE != "pose":
                 grpThing.SetMotion(self.thing, switch_to, 0.0, 0, 1.0)
@@ -1930,7 +1965,8 @@ charmod = __import__("chr")
 
 NATIVE_SCREEN_W = 1024
 NATIVE_SCREEN_H = 768
-NATIVE_SEQUENCE_SCHEMA = "e07-native-replay-1"
+NATIVE_SEQUENCE_SCHEMA = "testroom-native-replay-1"
+LEGACY_NATIVE_SEQUENCE_SCHEMA = "e07-native-replay-1"
 # trace schema 4: schema 3 plus per-tick RENDER OWNERSHIP (B-03).  Every trace
 # row carries `renders`: the number of drawn frames owned by that row's update
 # (the update performed in OnUpdate); a fixed-step trace must have exactly 1.
@@ -2064,7 +2100,7 @@ class NativeInputAdapter(object):
 
 def native_read_sequence(name):
     if not name:
-        raise RuntimeError("native: OPENMT2_E07_SEQUENCE is empty")
+        raise RuntimeError("native: OPENMT2_TESTROOM_SEQUENCE is empty")
     if not TESTROOM_RUN_DIR:
         raise RuntimeError("native: OPENMT2_TESTROOM_RUN_DIR is empty")
     if "/" in name or ".." in name or not name.endswith(".json"):
@@ -2081,10 +2117,11 @@ def native_read_sequence(name):
     if hashlib is not None:
         digest = hashlib.sha256(data).hexdigest()
     parsed = json.loads(data)
-    if not isinstance(parsed, dict) or parsed.get("schema") != NATIVE_SEQUENCE_SCHEMA:
-        raise RuntimeError("native: sequence schema %r is not %r"
+    if not isinstance(parsed, dict) or parsed.get("schema") not in (
+            NATIVE_SEQUENCE_SCHEMA, LEGACY_NATIVE_SEQUENCE_SCHEMA):
+        raise RuntimeError("native: sequence schema %r is not %r or legacy %r"
                            % (parsed.get("schema") if isinstance(parsed, dict) else None,
-                              NATIVE_SEQUENCE_SCHEMA))
+                              NATIVE_SEQUENCE_SCHEMA, LEGACY_NATIVE_SEQUENCE_SCHEMA))
     seq_id = parsed.get("sequence")
     if not isinstance(seq_id, basestring) or seq_id != name[:-len(".json")]:
         raise RuntimeError("native: sequence id %r does not match the file" % (seq_id,))
@@ -3269,7 +3306,7 @@ def native_boot_actor(spawn, on_created=None):
     `on_created` is invoked right after charmod.CreateInstance returns, before
     SelectInstance and the position/facing setup, so the caller's teardown
     guard covers the whole partial-bootstrap window (B-02).
-    OPENMT2_E07_FAIL_AFTER_CREATE="after_create"|"after_select" is the
+    OPENMT2_TESTROOM_FAIL_AFTER_CREATE="after_create"|"after_select" is the
     negative-control failure injection: the actor must still be deleted.
     """
     chrmgr.CreateRace(0)
@@ -3285,7 +3322,7 @@ def native_boot_actor(spawn, on_created=None):
     charmod.CreateInstance(NATIVE_VID, {})
     if on_created is not None:
         on_created()
-    fault = os.environ.get("OPENMT2_E07_FAIL_AFTER_CREATE", "")
+    fault = testroom_env("FAIL_AFTER_CREATE", "")
     if fault == "after_create":
         raise RuntimeError("native: injected failure right after CreateInstance")
     if not charmod.HasInstance(NATIVE_VID):
@@ -3377,7 +3414,7 @@ NATIVE_LIVE_HEIGHT = 95.0
 class NativeLiveScene(object):
     """Native 3C live scene: window callbacks feed the shared input adapter,
     OnUpdate runs the gameplay step once per update, OnRender only draws
-    (plus the bounded-smoke capture when OPENMT2_E07_TICKS/SHOT are set)."""
+    (plus the bounded-smoke capture when OPENMT2_TESTROOM_TICKS/SHOT are set)."""
 
     def __init__(self, distance, pitch, look_height):
         self.hWnd = wndMgr.Register(self, "GAME")
@@ -3501,7 +3538,7 @@ def native_interactive_run():
     """OPENMT2_TESTROOM_MODE=native-interactive: live native 3C scene on the
     synthetic map with native movement/camera (WASD/arrows, mouse drag orbit,
     Esc quit; no run modifier: Shift is not on the native DIK route)."""
-    map_name = os.environ.get("OPENMT2_E07_MAP", NATIVE_LIVE_MAP)
+    map_name = testroom_env("MAP", NATIVE_LIVE_MAP)
     spawn = NATIVE_LIVE_SPAWN
     app.Create("OpenMT2 Testroom Native 3C", NATIVE_SCREEN_W, NATIVE_SCREEN_H, 1)
     wndMgr.SetScreenSize(NATIVE_SCREEN_W, NATIVE_SCREEN_H)
@@ -3670,21 +3707,11 @@ def native_probe():
 def testroom_mode():
     """Entry mode of the pack script.
 
-    OPENMT2_TESTROOM_MODE is the current name; OPENMT2_E07_MODE is the
+    OPENMT2_TESTROOM_MODE is the current name; OPENMT2_TESTROOM_MODE is the
     deprecated alias (accepted with a one-line warning on stderr).  An empty
     string means the legacy single-scenario E06 mode.
     """
-    mode = os.environ.get("OPENMT2_TESTROOM_MODE", "")
-    if mode:
-        return mode
-    legacy = os.environ.get("OPENMT2_E07_MODE", "")
-    if legacy:
-        try:
-            sys.stderr.write("testroom: OPENMT2_E07_MODE is a deprecated alias"
-                             " of OPENMT2_TESTROOM_MODE" + chr(10))
-        except Exception:
-            pass
-    return legacy
+    return testroom_env("MODE", "")
 
 
 TESTROOM_MODE = testroom_mode()
