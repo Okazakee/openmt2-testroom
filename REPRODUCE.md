@@ -34,7 +34,7 @@ This document describes execution using provisioned builds; the historical full 
 The image recipe `ci/devkit-headless.Dockerfile` and lock file `ci/devkit-headless.lock` pin the base image digest, Debian snapshot, packages, Mesa drivers, Vulkan validation and Xvfb. Provisioning needs network access, execution does not.
 
 ```bash
-export OPENMT2_ROOT="$HOME/openmt2"
+export OPENMT2_ROOT="$HOME/openmt2"  # Any existing workspace directory
 mkdir -p "$OPENMT2_ROOT"
 # Clone the harness and place GL/VK/GLES client packages under this root.
 git clone https://github.com/Okazakee/openmt2-testroom.git "$OPENMT2_ROOT/testroom"
@@ -42,7 +42,7 @@ cd "$OPENMT2_ROOT/testroom"
 bash ci/build_headless_image.sh
 ```
 
-Assuming the three packages are placed at `$OPENMT2_ROOT/dist/{gl,vk,gles}`:
+`OPENMT2_ROOT` is any existing workspace directory; the harness defaults to the checkout containing `ci/testroom_ci_headless.sh`, so the layout above is a convenience, not a requirement. Assuming the three packages are placed at `$OPENMT2_ROOT/dist/{gl,vk,gles}`:
 
 ```bash
 export TESTROOM_HARNESS="$PWD"

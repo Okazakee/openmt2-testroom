@@ -54,17 +54,19 @@ With a compatible client package and the headless image provisioned as described
 ```bash
 bash ci/build_headless_image.sh  # Online provisioning, once
 
-export OPENMT2_ROOT="$HOME/openmt2"  # Existing workspace containing the client package
+export OPENMT2_ROOT="$HOME/openmt2"  # Any existing workspace directory
 export TESTROOM_BUILD="$DIST/openmt2"
 export TESTROOM_RUNTIME="$DIST/runtime"
 export TESTROOM_GOLDEN_DIR="$PWD/goldens"
-export TESTROOM_HARNESS="$PWD"
+export TESTROOM_HARNESS="$PWD"  # Optional: defaults to the checkout containing the script
 
 bash ci/testroom_ci_headless.sh gl                 # Default suite and selftests
 bash ci/testroom_ci_headless.sh gl --run-only --scenarios "clear ui_2d"
 bash ci/testroom_ci_headless.sh gl --run-only --frozen-clip-negative \
   --scenarios "c3_native_move c3_native_map c3_native_map_open"
 ```
+
+`OPENMT2_ROOT` only needs to be an existing directory holding the client package; it does not have to follow the harness repository's internal layout. The harness defaults to the checkout containing `ci/testroom_ci_headless.sh`.
 
 Use the matching Vulkan or GLES package and backend label to repeat the suite. See the [CI guide](docs/testing.md) for output paths, environment settings, reference-image updates and CTest integration. A successful default suite runs 13 scenarios per renderer; opt-in scenarios are selected explicitly.
 

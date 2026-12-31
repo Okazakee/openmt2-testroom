@@ -131,7 +131,7 @@ done
 if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
   die "no display server in this session (WAYLAND_DISPLAY and DISPLAY are empty).
 For headless runs use the Xvfb wrapper (option B):
-  bash projects/e06-testroom/ci/testroom_ci_headless.sh <gl|vk|gles> [options]
+  bash <harness>/ci/testroom_ci_headless.sh <gl|vk|gles> [options]
 or run in a real session:
   export XDG_RUNTIME_DIR=/run/user/\$(id -u) WAYLAND_DISPLAY=wayland-1"
 fi

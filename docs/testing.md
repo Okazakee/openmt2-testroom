@@ -14,8 +14,8 @@ For isolated runs use `ci/testroom_ci_headless.sh <gl|vk|gles>` with the provisi
 
 | Variable | Purpose |
 |---|---|
-| `OPENMT2_ROOT` | Workspace root (default `$HOME/openmt2`) |
-| `TESTROOM_HARNESS` | Harness checkout |
+| `OPENMT2_ROOT` | Workspace root (default `$HOME/openmt2`); any existing directory, no fixed layout required |
+| `TESTROOM_HARNESS` | Harness checkout (default: the checkout containing the script) |
 | `TESTROOM_BUILD` | Compatible client executable |
 | `TESTROOM_RUNTIME` | Runtime libraries |
 | `TESTROOM_STDLIB` | Embedded Python 2.7 standard library |
@@ -24,7 +24,7 @@ For isolated runs use `ci/testroom_ci_headless.sh <gl|vk|gles>` with the provisi
 | `TESTROOM_TIMEOUT` | Per-scenario timeout |
 | `TESTROOM_HEADLESS_IMAGE` | Local derived image tag |
 
-Run directories must be outside protected source/build/pack/golden paths. The headless wrapper defaults to the in-image Python stdlib; explicit overrides are mounted read-only. Add `--artifacts DIR` to collect verified logs, captures, runtime info and result.json. The export validates its invocation ID and checksums before publishing. Exit codes: 0 pass, 1 regression, 2 configuration/preflight error.
+`OPENMT2_ROOT` only needs to be an existing workspace directory holding the client package; the harness defaults to the checkout that contains `ci/testroom_ci_headless.sh`. Default output directories are `$OPENMT2_ROOT/test-results/testroom-headless-<label>` for the headless wrapper and `$OPENMT2_ROOT/test-results/testroom-run-<mode>-<timestamp>-<pid>` for `run_testroom.sh`. Run directories must be outside protected source/build/pack/golden paths. The headless wrapper defaults to the in-image Python stdlib; explicit overrides are mounted read-only. Add `--artifacts DIR` to collect verified logs, captures, runtime info and result.json. The export validates its invocation ID and checksums before publishing. Exit codes: 0 pass, 1 regression, 2 configuration/preflight error.
 
 ## CTest integration
 

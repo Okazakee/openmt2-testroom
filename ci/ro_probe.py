@@ -22,7 +22,7 @@ READ_WRITE = 1
 
 def probe_ro(label, path):
     if os.path.isdir(path):
-        target = os.path.join(path, ".e07-ro-probe-%d" % os.getpid())
+        target = os.path.join(path, ".testroom-ro-probe-%d" % os.getpid())
     elif os.path.lexists(path):
         target = path
         # appending to an existing file: O_WRONLY|O_APPEND opens without
@@ -49,12 +49,12 @@ def probe_ro(label, path):
 def probe_rw(label, path):
     if not os.path.isdir(path):
         return "missing", "%s: %s is not a directory" % (label, path)
-    target = os.path.join(path, ".e07-rw-probe-%d" % os.getpid())
+    target = os.path.join(path, ".testroom-rw-probe-%d" % os.getpid())
     try:
         with open(target, "wb") as fh:
-            fh.write(b"e07-rw-probe\n")
+            fh.write(b"testroom-rw-probe\n")
         with open(target, "rb") as fh:
-            if fh.read() != b"e07-rw-probe\n":
+            if fh.read() != b"testroom-rw-probe\n":
                 return "bad-read", "%s: %s readback mismatch" % (label, target)
         os.unlink(target)
     except OSError as e:

@@ -63,7 +63,7 @@ LIB_REAL = Path(env_knob("TESTROOM_STDLIB", "E06_STDLIB", str(_STDLIB_BASE / "li
 # the selected harness is the pack source; runtime libs follow OPENMT2_ROOT
 # unless TESTROOM_RUNTIME (or legacy E06_RUNTIME) overrides
 HARNESS = Path(env_knob("TESTROOM_HARNESS", "E06_HARNESS", "")
-               or (ROOT / "projects" / "e06-testroom"))
+               or Path(__file__).resolve().parent)
 RUNTIME = Path(env_knob("TESTROOM_RUNTIME", "E06_RUNTIME", "")
                or (ROOT / "builds" / "devkit-dist" / "runtime"))
 PACK = HARNESS / "pack"
@@ -4265,10 +4265,10 @@ def selftest_legacy_env_scoping():
         fake.chmod(0o755)
         RUN_DIR = scratch
         run_scenario("ui_2d")
-        legacy_e06 = json.loads((scratch / "child-env.json").read_text())
+        legacy_env = json.loads((scratch / "child-env.json").read_text())
         run_c3("c3_move")
-        legacy_c3 = json.loads((scratch / "child-env.json").read_text())
-        bad_e06 = [k for k in ("OPENMT2_TESTROOM_FIXED_STEP",
+        legacy_replay = json.loads((scratch / "child-env.json").read_text())
+        bad_env = [k for k in ("OPENMT2_TESTROOM_FIXED_STEP",
                                "OPENMT2_TESTROOM_MUTATE",
                                "OPENMT2_TESTROOM_BREAK",
                                "OPENMT2_TESTROOM_SEQUENCE",
@@ -4280,8 +4280,8 @@ def selftest_legacy_env_scoping():
                                "OPENMT2_E07_FAIL_AFTER_CREATE",
                                "OPENMT2_TIME",
                                "OPENMT2_TESTROOM_RENDER_FAULT")
-                   if legacy_e06.get(k) is not None]
-        bad_c3 = [k for k in ("OPENMT2_TESTROOM_FIXED_STEP",
+                   if legacy_env.get(k) is not None]
+        bad_replay = [k for k in ("OPENMT2_TESTROOM_FIXED_STEP",
                               "OPENMT2_TESTROOM_MUTATE",
                               "OPENMT2_TESTROOM_BREAK",
                               "OPENMT2_TESTROOM_TICKS",
@@ -4292,13 +4292,13 @@ def selftest_legacy_env_scoping():
                               "OPENMT2_E07_FAIL_AFTER_CREATE",
                               "OPENMT2_TIME",
                               "OPENMT2_TESTROOM_RENDER_FAULT")
-                  if legacy_c3.get(k) is not None]
+                  if legacy_replay.get(k) is not None]
         checks.append(("legacy child ignores parent fixed-step/mutate/break",
-                       not bad_e06
-                       and legacy_e06.get("OPENMT2_TESTROOM_SCENARIO") == "ui_2d"))
+                       not bad_env
+                       and legacy_env.get("OPENMT2_TESTROOM_SCENARIO") == "ui_2d"))
         checks.append(("legacy replay child ignores parent fixed-step/mutate",
-                       not bad_c3 and legacy_c3.get("OPENMT2_TESTROOM_MODE") == "replay"
-                       and legacy_c3.get("OPENMT2_TESTROOM_SEQUENCE") == "c3_move.json"))
+                       not bad_replay and legacy_replay.get("OPENMT2_TESTROOM_MODE") == "replay"
+                       and legacy_replay.get("OPENMT2_TESTROOM_SEQUENCE") == "c3_move.json"))
         # R3: the lighting-dependent fixture receives the pinned hour; the
         # parent-exported OPENMT2_TIME=12.0 never reaches it
         run_scenario("fx_terrain")
@@ -4549,7 +4549,7 @@ def selftest_native_promotion():
         (gdir_d / "c3_native_map.png").write_bytes(
             (stage / "c3_native_map.png").read_bytes())
         (gdir_d / NATIVE_PROMOTE_JOURNAL).write_text(json.dumps(
-            {"schema": "e06-native-golden-journal-1", "id": jid,
+            {"schema": "testroom-native-golden-journal-1", "id": jid,
              "entries": entries}))
         state, detail = recover_native_promotion(gdir_d)
         checks.append(("recover: journal without durable manifest rolls back",
@@ -4571,10 +4571,10 @@ def selftest_native_promotion():
                             "sha256": new_sha,
                             "bytes": manifest["candidates"][name]["bytes"]})
         (gdir_k / NATIVE_PROMOTE_JOURNAL).write_text(json.dumps(
-            {"schema": "e06-native-golden-journal-1", "id": jid,
+            {"schema": "testroom-native-golden-journal-1", "id": jid,
              "entries": entries}))
         (gdir_k / NATIVE_PROMOTE_MANIFEST).write_text(json.dumps(
-            {"schema": "e06-native-golden-promotion-1", "journal_id": jid,
+            {"schema": "testroom-native-golden-promotion-1", "journal_id": jid,
              "promoted": dict((n, {"sha256": manifest["candidates"][n]["sha256"],
                                    "bytes": manifest["candidates"][n]["bytes"]})
                               for n in colors)}))
@@ -4636,8 +4636,8 @@ def detail_mentions(detail, needle):
 # journal + durable manifest make the multi-file publication recoverable, and
 # a promotion in progress or needing recovery refuses to start another.
 # ---------------------------------------------------------------------------
-NATIVE_STAGE_SCHEMA = "e06-native-golden-stage-1"
-FIXTURE_STAGE_SCHEMA = "e06-fixture-golden-stage-1"
+NATIVE_STAGE_SCHEMA = "testroom-native-golden-stage-1"
+FIXTURE_STAGE_SCHEMA = "testroom-fixture-golden-stage-1"
 NATIVE_PROMOTE_LOCK = ".promote.lock"
 NATIVE_PROMOTE_JOURNAL = ".promote-journal.json"
 NATIVE_PROMOTE_MANIFEST = "promotion-manifest.json"
@@ -5028,7 +5028,7 @@ def promote_native_goldens(manifest_path, golden_dir, approved_sha, fault=None):
             "had_previous": had_prev, "previous_sha256": prev_sha,
             "sha256": item["sha256"], "bytes": item["bytes"],
         })
-    journal = {"schema": "e06-native-golden-journal-1", "id": journal_id,
+    journal = {"schema": "testroom-native-golden-journal-1", "id": journal_id,
                "manifest_sha256": actual_sha, "entries": entries}
     ops = []
 
@@ -5059,7 +5059,7 @@ def promote_native_goldens(manifest_path, golden_dir, approved_sha, fault=None):
             os.replace(golden_dir / entry["temp"], golden_dir / entry["target"])
             _fsync_dir(golden_dir)
             step("after_replace:%s" % entry["scenario"])
-        manifest = {"schema": "e06-native-golden-promotion-1",
+        manifest = {"schema": "testroom-native-golden-promotion-1",
                     "journal_id": journal_id, "manifest_sha256": actual_sha,
                     "approved_sha256": approved,
                     "promoted": {e["scenario"]: {"sha256": e["sha256"],

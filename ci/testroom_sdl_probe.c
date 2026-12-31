@@ -48,7 +48,7 @@ static int run_gl(int gles)
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     }
-    SDL_Window *win = SDL_CreateWindow("e07-sdl-probe", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+    SDL_Window *win = SDL_CreateWindow("testroom-sdl-probe", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                        256, 256, SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN);
     if (!win) {
         printf("probe fail: SDL_CreateWindow: %s\n", SDL_GetError());
@@ -102,7 +102,7 @@ static int run_vk(void)
         printf("probe fail: SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
-    SDL_Window *win = SDL_CreateWindow("e07-sdl-probe-vk", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+    SDL_Window *win = SDL_CreateWindow("testroom-sdl-probe-vk", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                        256, 256, SDL_WINDOW_VULKAN | SDL_WINDOW_SHOWN);
     if (!win) {
         printf("probe fail: SDL_CreateWindow(vulkan): %s\n", SDL_GetError());
@@ -119,7 +119,7 @@ static int run_vk(void)
         return 1;
     }
     VkApplicationInfo ai = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
-    ai.pApplicationName = "e07-sdl-probe";
+    ai.pApplicationName = "testroom-sdl-probe";
     ai.applicationVersion = 1;
     ai.apiVersion = VK_API_VERSION_1_1;
     VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};

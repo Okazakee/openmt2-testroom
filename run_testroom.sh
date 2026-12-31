@@ -13,14 +13,14 @@
 # Options:
 #   --backend gl|vk|gles   renderer (default gl)
 #   --build PATH           client binary
-#                          (default $OPENMT2_ROOT/builds/e07-<backend>/openmt2)
+#                          (default $OPENMT2_ROOT/builds/openmt2-<backend>/openmt2)
 #   --harness DIR          harness root holding pack/ (default: this repo)
 #   --runtime DIR          devkit runtime libs
 #                          (default $OPENMT2_ROOT/builds/devkit-dist/runtime)
 #   --stdlib DIR           embedded CPython 2.7 stdlib
 #                          (default $OPENMT2_ROOT/test-results/testroom-run/lib_real)
 #   --run-dir DIR          staged run directory (default: a unique directory
-#                          $OPENMT2_ROOT/test-results/e07-3c-<mode>-<YYYYMMDDTHHMMSSZ>-<pid>)
+#                          $OPENMT2_ROOT/test-results/testroom-run-<mode>-<YYYYMMDDTHHMMSSZ>-<pid>)
 #   --replay SEQUENCE      run a committed sequence from
 #                          pack/testroom/sequences/<SEQUENCE> instead of the
 #                          manual scene (no HUD, fixed tick, exits by itself)
@@ -100,7 +100,7 @@ done
 # concurrent or consecutive default launches never share a run directory.
 # --run-dir and TESTROOM_RUN_DIR overrides keep working unchanged.
 if [ -z "$RUN_DIR" ]; then
-  RUN_DIR="$ROOT/test-results/e07-3c-$MODE-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  RUN_DIR="$ROOT/test-results/testroom-run-$MODE-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 fi
 
 case "$BACKEND" in
@@ -109,7 +109,7 @@ case "$BACKEND" in
   gles) BACKEND_ENV=(LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe) ;;
   *) echo "run_testroom: unknown backend $BACKEND (gl|vk|gles)" >&2; exit 2 ;;
 esac
-[ -n "$BUILD" ] || BUILD=$ROOT/builds/e07-$BACKEND/openmt2
+[ -n "$BUILD" ] || BUILD=$ROOT/builds/openmt2-$BACKEND/openmt2
 
 die() { echo "run_testroom: $*" >&2; exit 2; }
 [ -x "$BUILD" ] || die "client binary not found or not executable: $BUILD"

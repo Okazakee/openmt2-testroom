@@ -2,7 +2,7 @@
 # testroom_ci_headless.sh — headless CI (owner option B: Xvfb in the devkit).
 #
 # From the laptop host (one backend, own container, offline):
-#   bash projects/e06-testroom/ci/testroom_ci_headless.sh <gl|vk|gles> [testroom_ci.sh options...]
+#   bash ci/testroom_ci_headless.sh <gl|vk|gles> [testroom_ci.sh options...]
 #   e.g. testroom_ci_headless.sh vk --artifacts ~/openmt2/evidence-out
 #
 # Outer mode (host): builds the local derived image openmt2-devkit-headless:local
@@ -22,15 +22,17 @@
 #                              (1777); they are mounted explicitly, also when
 #                              they live under ROOT (nested bind over the ro
 #                              workspace)
-#   HOME=/tmp/e06-home         writable HOME/XDG/cache live in the tmpfs
+#   HOME=/tmp/testroom-home    writable HOME/XDG/cache live in the tmpfs
 #   PYTHONDONTWRITEBYTECODE=1  no .pyc writes next to the read-only pack
 #   --entrypoint bash          skip the devkit build entrypoint
 # Host paths are canonicalized (symlinks resolved) before mapping; broad roots
 # (/ /home /tmp $HOME $ROOT ...), paths overlapping a read-only tree (builds,
 # projects, harness, pack, goldens, stdlib, runtime) and overlapping run/artifact
 # aliases are refused with exit 2 before docker runs.
-# OPENMT2_ROOT selects the workspace (runtime/defaults) and TESTROOM_HARNESS selects
-# the harness used both for invocation and as the pack source.
+# OPENMT2_ROOT selects the workspace (any existing directory holding the client
+# package; runtime/defaults) and TESTROOM_HARNESS selects the harness used both
+# for invocation and as the pack source (default: the checkout containing this
+# script).
 # Artifact export (--artifacts DIR): the container writes into a fresh
 # per-invocation staging directory; after the run ci/verify_export.sh checks
 # that env.txt carries this invocation's run id and that the FULL SHA256SUMS
@@ -48,9 +50,9 @@
 #
 # Inner mode (inside the container):
 #   - maps the label to TESTROOM_BUILD and TESTROOM_RUN_DIR:
-#       gl   -> builds/client-dotnet-scripting/openmt2  test-results/e06-m4-gl-headless
-#       vk   -> builds/client-vk/openmt2                test-results/e06-m4-vk-headless
-#       gles -> builds/client-gles/openmt2              test-results/e06-m4-gles-headless
+#       gl   -> builds/client-dotnet-scripting/openmt2  test-results/testroom-headless-gl
+#       vk   -> builds/client-vk/openmt2                test-results/testroom-headless-vk
+#       gles -> builds/client-gles/openmt2              test-results/testroom-headless-gles
 #     and sets the backend env:
 #       vk   VK_LOADER_DRIVERS_SELECT=lvp_icd* (lavapipe) + VK_LAYER_KHRONOS_validation
 #       gles LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
@@ -125,7 +127,7 @@ if [ "${TESTROOM_HEADLESS_INNER:-}" != 1 ]; then
   IMAGE=${TESTROOM_HEADLESS_IMAGE:-openmt2-devkit-headless:local}
   DOCKERFILE=$CI_DIR/devkit-headless.Dockerfile
   command -v docker >/dev/null 2>&1 || die "docker not found"
-  [ -d "$ROOT/projects/e06-testroom" ] || die "openmt2 workspace not found at $ROOT"
+  [ -d "$ROOT" ] || die "workspace root not found at $ROOT"
 
   # make a relative --artifacts path absolute on the host (the container cwd
   # is the mounted workspace, not the caller's directory)
@@ -140,7 +142,7 @@ if [ "${TESTROOM_HEADLESS_INNER:-}" != 1 ]; then
   done
 
   CROOT=/workspace/openmt2
-  HARNESS=$(canon "${TESTROOM_HARNESS:-$ROOT/projects/e06-testroom}")
+  HARNESS=$(canon "${TESTROOM_HARNESS:-$(cd "$CI_DIR/.." && pwd)}")
   RUNTIME=$(canon "${TESTROOM_RUNTIME:-$ROOT/builds/devkit-dist/runtime}")
   GOLDEN_DIR=$(canon "${TESTROOM_GOLDEN_DIR:-$ROOT/test-results/testroom-golden}")
   # TESTROOM_STDLIB defaults to the in-image CPython 2.7 stdlib; a host path is only
@@ -157,11 +159,11 @@ if [ "${TESTROOM_HEADLESS_INNER:-}" != 1 ]; then
   [ -d "$GOLDEN_DIR" ] || die "golden dir not found: $GOLDEN_DIR (set TESTROOM_GOLDEN_DIR)"
   case "$label" in
     gl)   def_build=$ROOT/builds/client-dotnet-scripting/openmt2
-          def_run=$ROOT/test-results/e06-m4-gl-headless ;;
+          def_run=$ROOT/test-results/testroom-headless-gl ;;
     vk)   def_build=$ROOT/builds/client-vk/openmt2
-          def_run=$ROOT/test-results/e06-m4-vk-headless ;;
+          def_run=$ROOT/test-results/testroom-headless-vk ;;
     gles) def_build=$ROOT/builds/client-gles/openmt2
-          def_run=$ROOT/test-results/e06-m4-gles-headless ;;
+          def_run=$ROOT/test-results/testroom-headless-gles ;;
   esac
   BUILD=$(canon "${TESTROOM_BUILD:-$def_build}")
   RUN_DIR=$(canon "${TESTROOM_RUN_DIR:-$def_run}")
@@ -219,7 +221,7 @@ if [ "${TESTROOM_HEADLESS_INNER:-}" != 1 ]; then
   IMAGE_REPO_DIGEST=$(docker image inspect -f '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}' "$IMAGE" 2>/dev/null || true)
   BASE_DIGEST=$(sed -n 's/^base_digest=//p' "$CI_DIR/devkit-headless.lock" | head -1)
   SNAPSHOT_DATE=$(sed -n 's/^snapshot_date=//p' "$CI_DIR/devkit-headless.lock" | head -1)
-  cname="e06-m4-headless-${label}-$$"
+  cname="testroom-ci-${label}-$$"
   cleanup() { docker rm -f "$cname" >/dev/null 2>&1 || true; }
   trap cleanup EXIT
   trap 'exit 130' INT
@@ -293,7 +295,7 @@ if [ "${TESTROOM_HEADLESS_INNER:-}" != 1 ]; then
   if [ -n "$ART" ]; then
     ART_C=$(map_path "$ART")
     mkdir -p -- "$ART" || die "cannot create artifact dir $ART"
-    ART_STAGE="$ART/.e07-staging-$RUN_ID"
+    ART_STAGE="$ART/.testroom-staging-$RUN_ID"
     mkdir -p -- "$ART_STAGE" || die "cannot create staging dir $ART_STAGE"
     mount_args+=(-v "$ART_STAGE:$ART_C:rw")
     for ((i=0; i<${#args[@]}; i++)); do
@@ -311,8 +313,8 @@ if [ "${TESTROOM_HEADLESS_INNER:-}" != 1 ]; then
     --tmpfs /tmp:rw,nosuid,nodev,size=256m,mode=1777 \
     "${mount_args[@]}" \
     -w "$CROOT" \
-    -e HOME=/tmp/e06-home \
-    -e XDG_CACHE_HOME=/tmp/e06-cache \
+    -e HOME=/tmp/testroom-home \
+    -e XDG_CACHE_HOME=/tmp/testroom-cache \
     -e PYTHONDONTWRITEBYTECODE=1 \
     -e OPENMT2_ROOT="$CROOT" \
     -e TESTROOM_RUN_ID="$RUN_ID" \
@@ -349,7 +351,7 @@ fi
 # unset values default, so a manual in-container run still works.
 ROOT=${OPENMT2_ROOT:-$HOME/openmt2}
 export OPENMT2_ROOT="$ROOT"
-export TESTROOM_HARNESS="${TESTROOM_HARNESS:-$ROOT/projects/e06-testroom}"
+export TESTROOM_HARNESS="${TESTROOM_HARNESS:-$(cd "$CI_DIR/.." && pwd)}"
 export TESTROOM_GOLDEN_DIR="${TESTROOM_GOLDEN_DIR:-$ROOT/test-results/testroom-golden}"
 export TESTROOM_STDLIB="${TESTROOM_STDLIB:-/usr/local/lib/python2.7}"
 export TESTROOM_RUNTIME="${TESTROOM_RUNTIME:-$ROOT/builds/devkit-dist/runtime}"
@@ -358,24 +360,24 @@ HARNESS_CI="$TESTROOM_HARNESS/ci"
 case "$label" in
   gl)
     export TESTROOM_BUILD="${TESTROOM_BUILD:-$ROOT/builds/client-dotnet-scripting/openmt2}"
-    export TESTROOM_RUN_DIR="${TESTROOM_RUN_DIR:-$ROOT/test-results/e06-m4-gl-headless}"
+    export TESTROOM_RUN_DIR="${TESTROOM_RUN_DIR:-$ROOT/test-results/testroom-headless-gl}"
     ;;
   vk)
     export TESTROOM_BUILD="${TESTROOM_BUILD:-$ROOT/builds/client-vk/openmt2}"
-    export TESTROOM_RUN_DIR="${TESTROOM_RUN_DIR:-$ROOT/test-results/e06-m4-vk-headless}"
+    export TESTROOM_RUN_DIR="${TESTROOM_RUN_DIR:-$ROOT/test-results/testroom-headless-vk}"
     export VK_LOADER_DRIVERS_SELECT="${VK_LOADER_DRIVERS_SELECT:-lvp_icd*}"
     export VK_INSTANCE_LAYERS="${VK_INSTANCE_LAYERS:-VK_LAYER_KHRONOS_validation}"
     ;;
   gles)
     export TESTROOM_BUILD="${TESTROOM_BUILD:-$ROOT/builds/client-gles/openmt2}"
-    export TESTROOM_RUN_DIR="${TESTROOM_RUN_DIR:-$ROOT/test-results/e06-m4-gles-headless}"
+    export TESTROOM_RUN_DIR="${TESTROOM_RUN_DIR:-$ROOT/test-results/testroom-headless-gles}"
     export LIBGL_ALWAYS_SOFTWARE="${LIBGL_ALWAYS_SOFTWARE:-1}"
     export GALLIUM_DRIVER="${GALLIUM_DRIVER:-llvmpipe}"
     ;;
 esac
 
 # HOME/XDG/cache live in the private tmpfs (the workspace and rootfs are ro)
-mkdir -p "$HOME" "${XDG_CACHE_HOME:-/tmp/e06-cache}" "$TESTROOM_RUN_DIR" 2>/dev/null || true
+mkdir -p "$HOME" "${XDG_CACHE_HOME:-/tmp/testroom-cache}" "$TESTROOM_RUN_DIR" 2>/dev/null || true
 
 # Xvfb: own display, local socket only (no TCP listener), access control off.
 # The socket is on the container's private /tmp tmpfs; -ac is never used on a
@@ -412,7 +414,7 @@ fi
 export DISPLAY="$DISPLAY_NUM"
 unset WAYLAND_DISPLAY WAYLAND_SOCKET XDG_SESSION_TYPE SDL_VIDEODRIVER SDL_VIDEO_DRIVER
 # private runtime dir: avoids stray /run/user lookups and wayland WSI noise
-export XDG_RUNTIME_DIR=/tmp/e06-xdg-runtime
+export XDG_RUNTIME_DIR=/tmp/testroom-xdg-runtime
 mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 
 # offline (P1): the isolation boundary is `docker --network none` under the
