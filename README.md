@@ -2,8 +2,6 @@
 
 Run the OpenMT2 client in an offline, reproducible environment, without a game server or proprietary game assets. The testroom includes generated models, animations, terrain and textures, an interactive scene, and automated rendering regression tests.
 
-![Synthetic terrain fixture](goldens/fx_terrain.png)
-
 ## What it tests
 
 | Suite | Coverage | Scenarios |
