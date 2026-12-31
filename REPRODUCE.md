@@ -29,6 +29,13 @@ git clone -b integration/native-clients https://github.com/Okazakee/neoeter-pyth
 git clone -b feat/ship-shader-payload   https://github.com/Okazakee/devkit.git         devkit
 git clone -b main                       https://github.com/Okazakee/openmt2-testroom.git testroom
 
+# Expected heads at this revision (testroom may be a later documentation-only commit)
+git -C src/client rev-parse HEAD          # efaf5f6d9bcb084dfef7e46ae653aad82750d87d
+git -C src/neoeter rev-parse HEAD         # 5042758e2337454b6d8057cafe5212cf253907bf
+git -C src/neoeter-python rev-parse HEAD  # 4e0620be53f793836ccaef71e841850b8124396c
+git -C devkit rev-parse HEAD              # 8d11a9937c27e3de39f141946de58455390f264b
+git -C testroom rev-parse HEAD            # bb197e02… or a later documentation-only commit
+
 # 2. Assemble the devkit build workspace: devkit scripts + top-level project + the three repositories
 cp -r devkit/scripts scripts
 cp devkit/docker/root/CMakeLists.txt .
@@ -44,13 +51,24 @@ for R in GL VK GLES; do
   mv dist "dist-$(echo "$R" | tr 'A-Z' 'a-z')"
 done
 mkdir -p dist && mv dist-gl dist/gl && mv dist-vk dist/vk && mv dist-gles dist/gles
+
+# 5. Run the GL package smoke against the build just produced
+# Inside the headless image the stdlib is /usr/local/lib/python2.7; on a host run add TESTROOM_STDLIB=/path/to/python2.7
+cd "$WS/testroom"
+OPENMT2_ROOT="$WS" \
+TESTROOM_BUILD="$WS/dist/gl/openmt2" \
+TESTROOM_RUNTIME="$WS/dist/gl/runtime" \
+TESTROOM_HARNESS="$WS/testroom" \
+TESTROOM_GOLDEN_DIR="$WS/testroom/goldens" \
+TESTROOM_RUN_DIR="$WS/results/gl-smoke" \
+  bash ci/testroom_ci_headless.sh gl --run-only --scenarios "clear ui_2d"
 ```
 
 Each `dist/<backend>/` contains `openmt2`, `runtime/` (`libzip.so.4`, `libpython2.7.so.1.0`), `shaders/{gl,gles}` and `share/neoeter/shaders/{gl,gles}` (the shader payload the loader resolves next to the executable; seven `*.vert`/`*.frag` files across the two backend subdirectories in each root, mirrored by the build), `lib/` and `pack/`. Without the original game `bin/`, asset copying is skipped, which is all the offline testroom needs. `--neoeter-prefix` builds are supported for staging but a prefix link needs `-L<prefix>/lib` (the installed `NeoeterConfig.cmake` does not export the `neoeter_script` target yet); the from-source path above is the supported one.
 
 Then run the testroom against `dist/<backend>` with the automated-testing commands in [README.md](README.md), setting `OPENMT2_ROOT="$WS"`, `TESTROOM_BUILD="$WS/dist/<backend>/openmt2"`, `TESTROOM_RUNTIME="$WS/dist/<backend>/runtime"`, `TESTROOM_HARNESS="$WS/testroom"`, `TESTROOM_GOLDEN_DIR="$WS/testroom/goldens"` and `TESTROOM_RUN_DIR="$WS/results/<name>"`. Inside the headless image the embedded CPython 2.7 standard library is the image's `/usr/local/lib/python2.7`; only when running the driver outside the image do you need to pass `TESTROOM_STDLIB /path/to/python2.7`.
 
-Driver selection: the headless wrapper always selects software drivers for its backend. GL and GLES use Mesa llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1`, `GALLIUM_DRIVER=llvmpipe`); Vulkan uses lavapipe (`VK_LOADER_DRIVERS_SELECT=lvp_icd*` plus the `VK_LAYER_KHRONOS_validation` layer). The run directory records the pinned runtime inventory. Interactive desktop runs (`./run_testroom.sh`) use the host's driver instead (for example RADV on Radeon, the NVIDIA proprietary driver where configured).
+Driver selection: the headless wrapper passes `VK_LOADER_DRIVERS_SELECT=lvp_icd*` and `VK_LAYER_KHRONOS_validation` for Vulkan and `LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe` for GLES; for GL it does not force anything and the GPU-less image resolves Mesa llvmpipe, which is what the runtime probe records in the run directory. Interactive `./run_testroom.sh` uses the host driver for GL and selects lavapipe/llvmpipe for VK and GLES.
 
 ## Provision a client build
 
@@ -104,7 +122,7 @@ for backend in gl vk gles; do
   run_suite "$backend" native --run-only --frozen-clip-negative \
     --scenarios "c3_native_move c3_native_map c3_native_map_open"
   run_suite "$backend" fixtures --run-only \
-    --scenarios "fx_multimaterial fx_alpha_test fx_alpha_blend fx_lighting fx_terrain fx_font"
+    --scenarios "fx_multimaterial fx_alpha_test fx_alpha_blend fx_lighting fx_terrain fx_font text"
 done
 ```
 

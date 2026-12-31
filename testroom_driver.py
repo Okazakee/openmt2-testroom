@@ -86,7 +86,7 @@ SCENARIOS = ["clear", "ui_2d", "ui_3d", "camera", "texture", "text", "model", "a
 # tools/make_lighting_gr2.py.
 FIXTURE_SCENARIOS = ["fx_multimaterial", "fx_alpha_test", "fx_alpha_blend",
                      "fx_lighting", "fx_terrain", "fx_font"]
-# R3: lighting-dependent fixtures pin the client day/night hour.  The client
+# Fixture determinism: lighting-dependent fixtures pin the client day/night hour. The client
 # derives the hour from the wall clock (src/map/Lighting.cpp DayNight_GetHour)
 # unless OPENMT2_TIME freezes it; CMapManager's constructor latches that
 # variable at app startup, before the pack script runs, so the pin is passed on
@@ -481,7 +481,7 @@ def run_scenario(name, accept=False, mutate=False, break_=False, extra_env=None)
         # alpha-test actor path advances through app.UpdateGame)
         controls["OPENMT2_TESTROOM_FIXED_STEP"] = "1"
     if name in LIGHTING_DEPENDENT_SCENARIOS:
-        # wall-clock-independent day/night lighting (R3): frozen hour
+        # wall-clock-independent day/night lighting: frozen hour
         controls["OPENMT2_TIME"] = FIXTURE_LIGHTING_HOUR
     if extra_env:
         controls.update(extra_env)
@@ -4299,8 +4299,7 @@ def selftest_legacy_env_scoping():
         checks.append(("legacy replay child ignores parent fixed-step/mutate",
                        not bad_replay and legacy_replay.get("OPENMT2_TESTROOM_MODE") == "replay"
                        and legacy_replay.get("OPENMT2_TESTROOM_SEQUENCE") == "c3_move.json"))
-        # R3: the lighting-dependent fixture receives the pinned hour; the
-        # parent-exported OPENMT2_TIME=12.0 never reaches it
+        # The lighting-dependent fixture receives the pinned hour; the parent-exported OPENMT2_TIME=12.0 never reaches it
         run_scenario("fx_terrain")
         fixture_env = json.loads((scratch / "child-env.json").read_text())
         checks.append(("fixture lighting pin: fx_terrain gets OPENMT2_TIME, parent value stripped",

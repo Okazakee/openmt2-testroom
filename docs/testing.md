@@ -2,13 +2,15 @@
 
 ## Driver and CI
 
-`testroom_driver.py` runs each scenario in a fresh client process, checks exit status, script errors, callback failures, captures, state assertions, pixel samples and golden similarity. The default list contains 13 scenarios; six fixture scenarios and three native scenarios are opt-in. The capture size is 1024 × 768. Pixel samples permit one LSB per channel; golden comparison uses two LSB per channel and a minimum 99.5% similarity. Do not loosen a threshold to hide a regression.
+`testroom_driver.py` runs each scenario in a fresh client process, checks exit status, script errors, callback failures, captures, state assertions, pixel samples and golden similarity. The default list contains 13 scenarios; seven fixture scenarios and three native scenarios are opt-in. The capture size is 1024 × 768. Pixel samples permit one LSB per channel; golden comparison uses two LSB per channel and a minimum 99.5% similarity. Do not loosen a threshold to hide a regression.
 
 ```bash
-python3 testroom_driver.py run clear ui_2d
-python3 testroom_driver.py selftest
-python3 testroom_driver.py selftest-c3
+python3 <harness>/testroom_driver.py run clear ui_2d
+python3 <harness>/testroom_driver.py selftest
+python3 <harness>/testroom_driver.py selftest-c3
 ```
+
+The driver reads `TESTROOM_BUILD` (compatible client executable) and `TESTROOM_GOLDEN_DIR` (reference images); host (non-image) runs also need `TESTROOM_STDLIB` pointing at the CPython 2.7 standard library, while the headless image provides `/usr/local/lib/python2.7`.
 
 For isolated runs use `ci/testroom_ci_headless.sh <gl|vk|gles>` with the headless image already provisioned: run `bash ci/build_headless_image.sh` first (an explicit online step). The wrapper does not build or pull the image on demand. The host runner uses a display session and network isolation; the Docker wrapper starts Xvfb, disables network, checks the runtime, protects source/build/pack/golden paths read-only, and gives each run its own writable output.
 
