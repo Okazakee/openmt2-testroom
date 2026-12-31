@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic one-tile outdoor map generator for the testroom pack (P3-1/R10).
+"""Synthetic one-tile outdoor map generator for the testroom pack.
 
 Writes two minimal Metin2-layout outdoor maps plus the shared texture set:
 
@@ -136,7 +136,7 @@ def _walk(root):
         top = os.path.join(root, base)
         for dirpath, _dirnames, filenames in os.walk(top):
             for name in filenames:
-                # the P3-2b terrain fixture shares textureset/ (own generator)
+                # the terrain fixture shares textureset/ (own generator)
                 if name == "fx_terrain_texset.txt":
                     continue
                 out.append(os.path.relpath(os.path.join(dirpath, name), root))

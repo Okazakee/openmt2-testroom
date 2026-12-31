@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic outdoor map fixture for the P3-2b terrain/water renderer checks.
+"""Synthetic outdoor map fixture for the terrain/water renderer checks.
 
 Writes an original, generated one-tile outdoor map plus its two-texture set:
 

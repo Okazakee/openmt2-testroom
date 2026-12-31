@@ -1,7 +1,7 @@
 {
  "schema": "testroom-native-replay-1",
  "sequence": "c3_native_map",
- "doc": "P3-1/R10 step 2 synthetic one-tile outdoor map (wall on): background.Initialize + LoadMap before spawn, native PC on the tile. Plateau height witness, free-floor hold/release, ATTRIBUTE_BLOCK wall stop, turn-away, MoveToDestPosition arrival. Engine-driven, no Python actor writes.",
+ "doc": "c3_native_map: synthetic one-tile outdoor map (wall on): background.Initialize + LoadMap before spawn, native PC on the tile. Plateau height witness, free-floor hold/release, ATTRIBUTE_BLOCK wall stop, turn-away, MoveToDestPosition arrival. Engine-driven, no Python actor writes.",
  "map": {
   "name": "pack/testroom/map",
   "block": true,

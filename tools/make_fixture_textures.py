@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic synthetic TGA textures for the P3-2a fixtures.
+"""Deterministic synthetic TGA textures for the rendering fixtures.
 
 Every byte is written by this file (stdlib only, no randomness, no clock).
 Running it twice produces byte-identical output.  All four textures are

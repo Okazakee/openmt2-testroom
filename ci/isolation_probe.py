@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless isolation probe (E07 P1).
+"""Headless isolation probe.
 
 Run *inside* the headless CI container, with the run Xvfb already started.
 It proves the isolation boundary is real instead of asserting it:

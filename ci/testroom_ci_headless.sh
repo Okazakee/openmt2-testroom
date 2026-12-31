@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# testroom_ci_headless.sh — E06 M4 headless CI (owner option B: Xvfb in the devkit).
+# testroom_ci_headless.sh — headless CI (owner option B: Xvfb in the devkit).
 #
 # From the laptop host (one backend, own container, offline):
 #   bash projects/e06-testroom/ci/testroom_ci_headless.sh <gl|vk|gles> [testroom_ci.sh options...]
@@ -60,7 +60,7 @@
 #     container-only: it is never copied to a host display launcher.
 #   - runs ci/isolation_probe.py and ci/ro_probe.py (fail closed, exit 2)
 #   - runs ci/testroom_ci.sh --label <label> --no-unshare [options] (selftest + 13
-#     scenarios: 9 E06 + 4 E07 3C; 39 runs across the three backends)
+#     scenarios: 9 core + 4 3C scene; 39 runs across the three backends)
 #   - stops Xvfb and waits; writes <run_dir>/headless_meta.txt and, if
 #     --artifacts DIR was given, adds xvfb.log and the "--- headless ---" block
 #     to env.txt and refreshes SHA256SUMS
@@ -277,12 +277,12 @@ if [ "${TESTROOM_HEADLESS_INNER:-}" != 1 ]; then
   forward_path_env TESTROOM_BUILD file ro
   forward_path_env TESTROOM_RUN_DIR dir rw
   if [ -n "${TESTROOM_TIMEOUT:-}" ]; then env_args+=(-e "TESTROOM_TIMEOUT=$TESTROOM_TIMEOUT"); fi
-  # N-08: OPENMT2_TESTROOM_FIXED_STEP / OPENMT2_TESTROOM_MUTATE are NOT
+  # OPENMT2_TESTROOM_FIXED_STEP / OPENMT2_TESTROOM_MUTATE are NOT
   # forwarded from the caller environment: they are native-scenario scoped and
   # set explicitly by the driver only on the native child process (fixed-step
   # on every native run, mutation only in the frozen-clip-negative regression,
-  # selected with --frozen-clip-negative).  Legacy E06/E07 runs never inherit
-  # them.  S3d: testroom_ci.sh REFUSES (exit 2) any run that selects a c3_native_*
+  # selected with --frozen-clip-negative).  Legacy runs never inherit
+  # them.  testroom_ci.sh REFUSES (exit 2) any run that selects a c3_native_*
   # scenario without --frozen-clip-negative: the real frozen-clip negative is a
   # required promotion step and the gate summary records frozen_required=1.
 

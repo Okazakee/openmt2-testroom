@@ -1,7 +1,7 @@
 {
  "schema": "testroom-3c-replay-1",
  "sequence": "c3_move",
- "doc": "E07 c3_move: walk W 10 ticks, release, strafe D, reverse S, walk A to the pillar lane, run into pillar_a (-y face), hold contact, idle, escape with S, walk W again, then (E07-R2-06) walk A west of pillar_a, walk W, diagonal W+D into pillar_a's -x face (x clamped, y full: edge slide), run S+A to the arena corner (-866,-666) and hold the corner clamp. Camera untouched (rotation 0).",
+ "doc": "c3_move: walk W 10 ticks, release, strafe D, reverse S, walk A to the pillar lane, run into pillar_a (-y face), hold contact, idle, escape with S, walk W again, then walk A west of pillar_a, walk W, diagonal W+D into pillar_a's -x face (x clamped, y full: edge slide), run S+A to the arena corner (-866,-666) and hold the corner clamp. Camera untouched (rotation 0).",
  "dt": 0.03333333333333333,
  "captures": [
   {

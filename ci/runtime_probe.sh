@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# runtime_probe.sh — runtime/EGL/GL/GLES/Vulkan declaration evidence (E07 P4).
+# runtime_probe.sh — runtime/EGL/GL/GLES/Vulkan declaration evidence.
 #
 # Runs inside the pinned headless image with DISPLAY already up (Xvfb or a
 # real session). Records, for the current build and image:

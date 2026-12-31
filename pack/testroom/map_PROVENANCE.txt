@@ -1,4 +1,4 @@
-P3-1/R10 synthetic outdoor map fixtures (generated, original data).
+Synthetic outdoor map fixtures (generated, original data).
 
 pack/testroom/map, pack/testroom/map_open and
 pack/testroom/textureset/testroom_texset.txt are produced by

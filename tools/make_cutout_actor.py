@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic synthetic alpha-test (cutout) actor fixture for P3-2a.
+"""Deterministic synthetic alpha-test (cutout) actor fixture.
 
 Derived from tools/make_actor_gr2.py (same single raw section, same record
 sizes, same relocation table; stdlib only, deterministic).  Every byte is
@@ -7,7 +7,7 @@ written by this file: 100 % original procedurally generated content.
 
 Outputs:
 * ``fx_cutout.gr2`` - an actor-compatible model: the same 2-bone skeleton as
-  the E07 actor (``actor_skel``: ``Bip01`` root, ``Bip01_body`` child), one
+  the 3C scene actor (``actor_skel``: ``Bip01`` root, ``Bip01_body`` child), one
   rigid PNT332 mesh bound to ``Bip01_body``: one upright double-sided quad in
   the x/z plane, x in [-90, 90], z in [-90, 90].  ONE material named
   ``BlendCutout`` with TWO maps (map 0 "Diffuse Color" -> fx_cutout.tga,

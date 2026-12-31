@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# verify_export.sh — verify a freshly staged artifact bundle (E07 P3).
+# verify_export.sh — verify a freshly staged artifact bundle.
 #
 #   verify_export.sh <stage_dir> <run_id> [--require-result|--no-result]
 #

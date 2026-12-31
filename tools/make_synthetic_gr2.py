@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Deterministic synthetic GR2 model generator for the E06 testroom.
+"""Deterministic synthetic GR2 model generator for the testroom.
 
-The E06 ``model`` scenario needs a real Granny binary, but the test room must
+The ``model`` scenario needs a real Granny binary, but the test room must
 not depend on Metin2 game data.  Every byte of the output is written by this
 file using the standard library only: no Granny SDK, no randomness, no clock,
 no locale, no hash-order dependence.  Running the script twice produces

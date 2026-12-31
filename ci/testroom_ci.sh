@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# testroom_ci.sh — E06 testroom CI entry point (E06 M4).
+# testroom_ci.sh — testroom CI entry point.
 #
-# Runs the E06 scenario suite offline (unshare -rn) against one client build:
+# Runs the testroom scenario suite offline (unshare -rn) against one client build:
 #   1. testroom_driver.py selftest   negative controls (BREAK, MUTATE)
 #   2. testroom_driver.py run [...]  scenario suite + golden comparison
-#      (default: 9 E06 + 4 E07 3C scenarios = 13 per backend, 39 runs total)
+#      (default: 9 core + 4 3C scene scenarios = 13 per backend, 39 runs total)
 # and optionally archives the evidence (result.json, frames, state traces,
 # goldens, logs, contact sheet, environment fingerprint) into --artifacts DIR.
 #
@@ -34,9 +34,9 @@ OFFLINE=1
 DO_SELFTEST=1
 DO_RUN=1
 CANDIDATE=0
-# S3c/N-08: optional required regression step - the real frozen-clip negative
+# Optional required regression step: the real frozen-clip negative
 # (positive vs OPENMT2_TESTROOM_MUTATE=1 on c3_native_move).  Needs a client
-# with the S3b+ native readbacks and the native goldens.
+# with the native readbacks and the native goldens.
 DO_FROZEN=0
 # Per-scenario wall-clock cap. The slowest scenario is c3_move on the software
 # renderers: ~7 s GL, ~26 s GLES, ~35-40 s Vulkan (lavapipe) on the 4-core VM,
@@ -94,12 +94,12 @@ PACK=$HARNESS/pack
 RUNTIME=$(knob TESTROOM_RUNTIME E06_RUNTIME) || RUNTIME=$ROOT/builds/devkit-dist/runtime
 
 if [ ${#SCENARIOS[@]} -eq 0 ]; then
-  # 9 E06 scenarios + 4 E07 3C scenarios = 13 per backend (39 runs)
+  # 9 core scenarios + 4 3C scene scenarios = 13 per backend (39 runs)
   SCENARIOS=(clear ui_2d ui_3d camera texture text model animation input \
              c3_move c3_camera c3_anim c3_interactive)
 fi
 
-# S3d/N-08: a run that includes any native scenario MUST also run the real
+# A run that includes any native scenario MUST also run the real
 # frozen-clip negative: it is a REQUIRED promotion step, not a manual extra.
 NEED_FROZEN=0
 if [ "$DO_RUN" = 1 ]; then
@@ -108,7 +108,7 @@ if [ "$DO_RUN" = 1 ]; then
   done
 fi
 if [ "$NEED_FROZEN" = 1 ] && [ "$DO_FROZEN" = 0 ]; then
-  die "native scenarios in this run require --frozen-clip-negative: the real frozen-clip negative is a required promotion step (N-08)"
+  die "native scenarios in this run require --frozen-clip-negative: the real frozen-clip negative is a required promotion step"
 fi
 
 # ---- preflight -------------------------------------------------------------
@@ -210,7 +210,7 @@ archive() {
   [ -n "$ARTIFACT_DIR" ] || return 0
   echo "== archiving into $ARTIFACT_DIR"
   [ -f "$RUN_DIR/result.json" ] && cp -f "$RUN_DIR/result.json" "$ARTIFACT_DIR/"
-  # S3c frozen-clip negative evidence (isolated scratch run dir)
+  # frozen-clip negative evidence (isolated scratch run dir)
   [ -f "$RUN_DIR/frozen-clip-negative.json" ] && cp -f "$RUN_DIR/frozen-clip-negative.json" "$ARTIFACT_DIR/"
   if [ -d "$RUN_DIR/frozen-clip-negative" ]; then
     mkdir -p "$ARTIFACT_DIR/frozen-clip-negative"
@@ -246,7 +246,7 @@ archive() {
     echo "testroom_harness: $HARNESS"
     echo "offline_unshare: $OFFLINE"
     echo "exit: selftest=$rc_selftest run=$rc_run frozen_clip_negative=$rc_frozen"
-    echo "frozen_clip_negative: required=$NEED_FROZEN rc=$rc_frozen (required when a native scenario is in the run; N-08)"
+    echo "frozen_clip_negative: required=$NEED_FROZEN rc=$rc_frozen (required when a native scenario is in the run)"
     echo "binary: $BUILD"
     sha256sum "$BUILD" "$DRIVER" 2>/dev/null || true
     echo "run_dir: $RUN_DIR"

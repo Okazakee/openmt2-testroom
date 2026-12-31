@@ -1,7 +1,7 @@
-# E06 serverless testroom pack manifest.
-# E07 3C scene: same entry script (testroom.py). OPENMT2_TESTROOM_MODE=interactive
-# or replay selects the E07 3C scene (the historical OPENMT2_E07_MODE name is
-# accepted as a deprecated alias); with it unset the E06 scenario named by
+# Serverless testroom pack manifest.
+# 3C scene: same entry script (testroom.py). OPENMT2_TESTROOM_MODE=interactive
+# or replay selects the 3C scene (the historical OPENMT2_E07_MODE name is
+# accepted as a deprecated alias); with it unset the scenario named by
 # OPENMT2_TESTROOM_SCENARIO runs unchanged.
 # sequences = the committed replay sequences the driver may ask for; the
 # driver refuses a sequence that is not listed here or whose sha256 does not

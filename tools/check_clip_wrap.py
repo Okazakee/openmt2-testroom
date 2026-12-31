@@ -1,5 +1,5 @@
 #!/usr/bin/env python2.7
-# Unit-style check of the 3C clip-clock wrap policy (E07-R2-07).
+# Unit-style check of the 3C clip-clock wrap policy.
 #
 # Reads pack/testroom/testroom.py, pulls TESTROOM_ANIM_WRAP / TESTROOM_TICK_DT out of
 # its syntax tree and executes only the two pure helpers of the 600 s clip

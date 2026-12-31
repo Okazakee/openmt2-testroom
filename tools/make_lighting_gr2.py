@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic synthetic lighting fixture GR2 pair for P3-2a.
+"""Deterministic synthetic lighting fixture GR2 pair for the rendering fixtures.
 
 Exact same single-mesh structure as tools/make_synthetic_gr2.py (one model,
 one bone Bip01, one rigid PNT332 double-sided quad, material "fxLitMat" with

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only / writable-leaf proof for the headless container (E07 P2).
+"""Read-only / writable-leaf proof for the headless container.
 
 Run inside the container before any test.  Every ``--ro label=path`` target
 must refuse a write with EROFS (read-only filesystem); every ``--rw

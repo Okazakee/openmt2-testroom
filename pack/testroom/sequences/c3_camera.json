@@ -1,7 +1,7 @@
 {
  "schema": "testroom-3c-replay-1",
  "sequence": "c3_camera",
- "doc": "E07 c3_camera: hover (no orbit), left-drag orbit -52.5 and pitch +25, release then hover again, move on both axes (W+D), Q rotate -15, R to the pitch limit 70, zoom out 10 ticks, zoom in 5 ticks.",
+ "doc": "c3_camera: hover (no orbit), left-drag orbit -52.5 and pitch +25, release then hover again, move on both axes (W+D), Q rotate -15, R to the pitch limit 70, zoom out 10 ticks, zoom in 5 ticks.",
  "dt": 0.03333333333333333,
  "captures": [
   {

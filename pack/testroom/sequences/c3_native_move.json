@@ -1,7 +1,7 @@
 {
  "schema": "testroom-native-replay-1",
  "sequence": "c3_native_move",
- "doc": "P3-1/R10 step 1 native 3C witness (no map, no server): one native PC spawned through the race/motion bootstrap, arrow DIK input through player.SetSingleDIKKeyState and app.UpdateGame once per rendered tick, native camera follow plus a 90 degree orbit via app.SetCamera. Phase ticks are engine frames; no Python actor transform writes.",
+ "doc": "c3_native_move: native 3C witness (no map, no server): one native PC spawned through the race/motion bootstrap, arrow DIK input through player.SetSingleDIKKeyState and app.UpdateGame once per rendered tick, native camera follow plus a 90 degree orbit via app.SetCamera. Phase ticks are engine frames; no Python actor transform writes.",
  "actor": {"vid": 1, "spawn": [20000, 20000, 0]},
  "camera": {"distance": 700.0, "pitch": 24.0, "height": 95.0},
  "phases": [

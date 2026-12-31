@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic synthetic multi-material GR2 for the P3-2a fixture.
+"""Deterministic synthetic multi-material GR2 for the rendering fixture.
 
 Based on tools/make_synthetic_gr2.py (same single raw section, same
 hand-rolled record sizes, same relocation table).  Every byte is written by

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # build_headless_image.sh — online provisioning of the derived headless CI
-# image (E07 P4). This is the ONLY place the image is built: the test wrapper
+# image. This is the ONLY place the image is built: the test wrapper
 # never builds or pulls implicitly; it verifies a preloaded image whose recipe
 # key matches this checkout and refuses anything else (exit 2).
 #
