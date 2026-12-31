@@ -86,6 +86,17 @@ SCENARIOS = ["clear", "ui_2d", "ui_3d", "camera", "texture", "text", "model", "a
 # tools/make_lighting_gr2.py.
 FIXTURE_SCENARIOS = ["fx_multimaterial", "fx_alpha_test", "fx_alpha_blend",
                      "fx_lighting", "fx_terrain", "fx_font"]
+# R3: lighting-dependent fixtures pin the client day/night hour.  The client
+# derives the hour from the wall clock (src/map/Lighting.cpp DayNight_GetHour)
+# unless OPENMT2_TIME freezes it; CMapManager's constructor latches that
+# variable at app startup, before the pack script runs, so the pin is passed on
+# the child environment here (a scenario-side os.environ write is too late).
+# fx_terrain was the only fixture that failed at a daytime hour; the pinned
+# hour is the one printed by the 03:09 run that produced the goldens (3.16),
+# and the day/night key table is flat from 0.0 to 4.5, so the existing goldens
+# stay valid (no golden change).  See README "Fixture determinism".
+FIXTURE_LIGHTING_HOUR = "3.16"
+LIGHTING_DEPENDENT_SCENARIOS = ("fx_terrain",)
 # Per-scenario expectations checked on the captured frame.  A scenario has to
 # satisfy its own assertions before its output can become a golden: a blank
 # frame or a missing shape must fail, not merely differ from a picture.
@@ -401,6 +412,9 @@ CHILD_ENV_CONTROLS = (
     "OPENMT2_TESTROOM_MODE", "OPENMT2_TESTROOM_SEQUENCE",
     "OPENMT2_TESTROOM_TICKS", "OPENMT2_TESTROOM_FAIL_AFTER_CREATE",
     "OPENMT2_TESTROOM_MAP",
+    # client day/night hour: only the pinned fixture set receives it, never
+    # inherited from the parent shell
+    "OPENMT2_TIME",
     # deprecated aliases: the historical OPENMT2_E07_* controls (MODE included)
     "OPENMT2_E07_MODE", "OPENMT2_E07_SEQUENCE", "OPENMT2_E07_MUTATE",
     "OPENMT2_E07_BREAK", "OPENMT2_E07_TICKS", "OPENMT2_E07_SHOT",
@@ -466,6 +480,9 @@ def run_scenario(name, accept=False, mutate=False, break_=False, extra_env=None)
         # deterministic gameplay clock for the fixture scenarios (the
         # alpha-test actor path advances through app.UpdateGame)
         controls["OPENMT2_TESTROOM_FIXED_STEP"] = "1"
+    if name in LIGHTING_DEPENDENT_SCENARIOS:
+        # wall-clock-independent day/night lighting (R3): frozen hour
+        controls["OPENMT2_TIME"] = FIXTURE_LIGHTING_HOUR
     if extra_env:
         controls.update(extra_env)
     env = child_env(controls)
@@ -4208,6 +4225,7 @@ def selftest_legacy_env_scoping():
                 "OPENMT2_E07_FAIL_AFTER_CREATE": "after_select",
                 # deprecated alias of OPENMT2_TESTROOM_MODE: also stripped
                 "OPENMT2_E07_MODE": "replay",
+                "OPENMT2_TIME": "12.0",
                 "OPENMT2_TESTROOM_RENDER_FAULT": "omit:1"}
     saved_env = dict((k, os.environ.get(k)) for k in poisoned)
     saved_run = RUN_DIR
@@ -4239,7 +4257,8 @@ def selftest_legacy_env_scoping():
             "        'OPENMT2_TESTROOM_FAIL_AFTER_CREATE', 'OPENMT2_TESTROOM_MAP',\n"
             "        'OPENMT2_E07_MUTATE', 'OPENMT2_E07_SEQUENCE',\n"
             "        'OPENMT2_E07_BREAK', 'OPENMT2_TESTROOM_MODE',\n"
-            "        'OPENMT2_E07_FAIL_AFTER_CREATE', 'OPENMT2_TESTROOM_SCENARIO']\n"
+            "        'OPENMT2_E07_FAIL_AFTER_CREATE', 'OPENMT2_TESTROOM_SCENARIO',\n"
+            "        'OPENMT2_TIME']\n"
             "with open(os.path.join(os.getcwd(), 'child-env.json'), 'w') as fh:\n"
             "    json.dump({k: os.environ.get(k) for k in keys}, fh, sort_keys=True)\n"
             "sys.exit(0)\n")
@@ -4259,6 +4278,7 @@ def selftest_legacy_env_scoping():
                                "OPENMT2_E07_MUTATE", "OPENMT2_E07_BREAK",
                                "OPENMT2_E07_SEQUENCE",
                                "OPENMT2_E07_FAIL_AFTER_CREATE",
+                               "OPENMT2_TIME",
                                "OPENMT2_TESTROOM_RENDER_FAULT")
                    if legacy_e06.get(k) is not None]
         bad_c3 = [k for k in ("OPENMT2_TESTROOM_FIXED_STEP",
@@ -4270,6 +4290,7 @@ def selftest_legacy_env_scoping():
                               "OPENMT2_E07_MUTATE", "OPENMT2_E07_BREAK",
                               "OPENMT2_E07_SEQUENCE",
                               "OPENMT2_E07_FAIL_AFTER_CREATE",
+                              "OPENMT2_TIME",
                               "OPENMT2_TESTROOM_RENDER_FAULT")
                   if legacy_c3.get(k) is not None]
         checks.append(("legacy E06 child ignores parent fixed-step/mutate/break",
@@ -4278,6 +4299,13 @@ def selftest_legacy_env_scoping():
         checks.append(("legacy E07 replay child ignores parent fixed-step/mutate",
                        not bad_c3 and legacy_c3.get("OPENMT2_TESTROOM_MODE") == "replay"
                        and legacy_c3.get("OPENMT2_TESTROOM_SEQUENCE") == "c3_move.json"))
+        # R3: the lighting-dependent fixture receives the pinned hour; the
+        # parent-exported OPENMT2_TIME=12.0 never reaches it
+        run_scenario("fx_terrain")
+        fixture_env = json.loads((scratch / "child-env.json").read_text())
+        checks.append(("fixture lighting pin: fx_terrain gets OPENMT2_TIME, parent value stripped",
+                       fixture_env.get("OPENMT2_TIME") == FIXTURE_LIGHTING_HOUR
+                       and fixture_env.get("OPENMT2_TIME") != "12.0"))
         # intentional legacy negative: the control is passed explicitly
         run_c3("c3_move", mutate="draw")
         explicit_c3 = json.loads((scratch / "child-env.json").read_text())

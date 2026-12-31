@@ -166,6 +166,25 @@ golden per backend):
 | terrain map `pack/testroom/fx_terrain/` + `fx_terrain_ground.tga`/`fx_terrain_rock.tga` | `fx_terrain` | ground pixel `(52,118,73)` and rock pixel `(129,95,58)` (two splat textures, distinct), both halves non-background, in-frame splat assertion (>=1 patch, >=2 splats, textures 1 and 2) | `app.RenderGame` -> `CMapOutdoorRender::RenderTerrain` -> `__RenderTerrain_RenderHardwareTransformPatch` -> `__HardwareTransformPatch_RenderPatchSplat` (per-patch splat pass, `pack/testroom/map` style map with `ViewRadius 64`) |
 | bundled font `pack/testroom/fonts/DejaVuSans.ttf` (2.37, Bitstream Vera / Arev license, `fonts/DejaVuSans-LICENSE.txt`) | `fx_font` (and the re-promoted `text` golden) | 12 px glyph pixel `(255,230,77)` and 24 px glyph pixel `(217,242,255)`, both text bands non-background | `grpText.SetFontName` -> `CGraphicText` `.fnt` resource -> `CFontRasterizer` -> `FontLocator_FindFontFile`; the scenario points `$OPENMT2_FONT` at the bundled ttf and uses the slash-free face name `OpenMT2BundledDejaVu` (no fontconfig, no FHS lookup). The old `text` golden was rendered with the image NotoSans (`Arial` via fontconfig) and was re-promoted with the bundled font |
 
+Fixture determinism (R3, wall-clock lighting): the client derives the
+day/night hour from the wall clock (`DayNight_GetHour` in
+`src/map/Lighting.cpp`) unless `OPENMT2_TIME` freezes it, and `CMapManager`'s
+constructor latches that variable at startup, before the pack script runs, so
+a scenario cannot freeze the hour from `testroom.py` (an `os.environ` write
+there is too late). The driver therefore pins it on the child environment for
+the lighting-dependent fixtures: `FIXTURE_LIGHTING_HOUR = "3.16"` and
+`LIGHTING_DEPENDENT_SCENARIOS = ("fx_terrain",)` in `testroom_driver.py`, set
+in `run_scenario`. `3.16` is the hour printed by the 03:09 run that produced
+`goldens/fx_terrain.png`; the day/night key table is flat from 0.0 to 4.5, so
+the existing golden stays valid (no golden change) and `fx_terrain` renders
+sim 100.0 at any hour (verified at wall clock 14:44 against candidate hours
+3.15, 3.150, 3.152, 3.155, 3.158, 3.16, 3.162, 3.165). At the same 14:44 wall
+clock the other five fixture scenarios (`fx_multimaterial`, `fx_alpha_test`,
+`fx_alpha_blend`, `fx_lighting`, `fx_font`) and `text` already passed sim
+100.0 unpinned, so they are not pinned. `OPENMT2_TIME` is in
+`CHILD_ENV_CONTROLS`: a shell-exported value is stripped from every child and
+only `fx_terrain` receives the pinned hour.
+
 Water, particles and shadows (P3-2b gaps, exact file:line in the report):
 water is reachable (`background.RenderWater`, called from `RenderGame`) but
 `CMapOutdoorRender::LoadWaterTexture` hardcodes 30 assets under

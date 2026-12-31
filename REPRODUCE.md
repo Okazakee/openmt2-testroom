@@ -556,6 +556,19 @@ goldens were promoted through the same stage/promote flow (accept stages
 `<run_dir>/golden-candidates`; `promote --approved <manifest sha256>` publishes
 them, manifest sha recorded in the P3-2a report).
 
+Fixture determinism note (R3): the client day/night lighting reads the wall
+clock unless `OPENMT2_TIME` freezes the hour, and the client latches that
+variable at startup before the pack script runs. Lighting-dependent fixtures
+are therefore pinned by the driver (`FIXTURE_LIGHTING_HOUR = "3.16"`,
+`LIGHTING_DEPENDENT_SCENARIOS = ("fx_terrain",)` in `testroom_driver.py`,
+passed as `OPENMT2_TIME` on the child env; stripped from all other children).
+The 03:09 pass that produced the goldens ran at hour 3.16 because of the wall
+clock; with the pin `fx_terrain` gives sim 100.0 at any time of day (the
+day/night table is flat 0.0-4.5, no golden change). Measured 2026-12-31 at
+wall clock 14:44: `fx_terrain` unpinned fails (sim 74.659), pinned passes
+100.0; `fx_multimaterial`, `fx_alpha_test`, `fx_alpha_blend`, `fx_lighting`,
+`fx_font` and `text` already pass unpinned and are not pinned.
+
 The four automated scenarios run in the normal CI selection (13 scenarios per
 backend; driver inside the pinned headless image with a private Xvfb). The
 wrapper defaults are still the E06 ones (`SCENARIOS` of
