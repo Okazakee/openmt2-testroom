@@ -16,7 +16,7 @@ The driver compares 1024 × 768 captures against committed reference images and 
 
 ## Requirements
 
-- Linux with a compatible OpenMT2 client build, its runtime libraries and embedded CPython 2.7 standard library. See [compatible revisions and reproduction](REPRODUCE.md).
+- Linux with a compatible OpenMT2 client build, its runtime libraries and embedded CPython 2.7 standard library. See [compatible revisions and reproduction](REPRODUCE.md); without a prebuilt package, start from the [from-source build recipe](REPRODUCE.md#build-a-client-package-from-the-published-branches).
 - Bash; Python 3 and Pillow for automated comparisons.
 - A desktop session for interactive runs, or Docker for headless runs.
 - GL/GLES builds need their shader sources alongside the executable (or in the installed shader directory). Keep the complete devkit package.
